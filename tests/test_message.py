@@ -2,7 +2,7 @@ from email.message import EmailMessage
 
 import pytest
 
-from mail_mcp.engine.message import MailError, build_message, parse_message
+from mail_mcp.engine.message import MailError, build_message, parse_message, to_wire
 
 
 def raw_multipart() -> bytes:
@@ -93,3 +93,12 @@ def test_needs_at_least_one_recipient_unless_draft():
         build_message("me@example.com", [], "s", "b")
     msg, rcpt = build_message("me@example.com", [], "s", "b", allow_no_recipient=True)
     assert rcpt == []
+
+
+def test_non_ascii_headers_are_rfc2047_encoded_on_the_wire():
+    msg, _ = build_message("me@example.com", ["a@example.com"], "Angebot für Müller", "Hallo Müller", from_name="Jürgen")
+    wire = to_wire(msg)
+    head = wire.split(b"\r\n\r\n", 1)[0]
+    assert head.isascii(), head
+    assert b"=?utf-8?" in head.lower()
+    assert parse_message(wire).subject == "Angebot für Müller"

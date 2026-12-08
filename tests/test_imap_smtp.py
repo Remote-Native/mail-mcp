@@ -1,0 +1,77 @@
+import time
+
+import pytest
+
+from mail_mcp.engine.imap import Endpoint, ImapSession, SearchCriteria
+from mail_mcp.engine.message import MailError, build_message, parse_message, to_wire
+from mail_mcp.engine.netguard import BlockedHost
+from mail_mcp.engine.smtp import send_message
+
+pytestmark = pytest.mark.integration
+
+
+def imap(gm, user="alice"):
+    ep = Endpoint("127.0.0.1", gm["imap_port"], "none", user, "pw")
+    return ImapSession(ep, allow_private=True, any_port=True)
+
+
+def smtp_ep(gm, user="alice"):
+    return Endpoint("127.0.0.1", gm["smtp_port"], "none", user, "pw")
+
+
+def test_private_host_is_blocked_by_default():
+    with pytest.raises(BlockedHost):
+        ImapSession(Endpoint("127.0.0.1", 993, "ssl", "u", "p")).connect()
+
+
+def test_wrong_password_is_a_clean_error(greenmail):
+    ep = Endpoint("127.0.0.1", greenmail["imap_port"], "none", "alice", "WRONG")
+    with pytest.raises(MailError, match="login"):
+        ImapSession(ep, allow_private=True, any_port=True).connect()
+
+
+def test_list_create_and_unicode_folder(greenmail):
+    with imap(greenmail) as s:
+        s.create_folder("Entwürfe/Ärger")
+        names = [f.name for f in s.list_folders()]
+        assert "INBOX" in names and "Entwürfe/Ärger" in names or any("Ärger" in n for n in names)
+
+
+def test_draft_roundtrip_with_non_ascii_search(greenmail):
+    with imap(greenmail) as s:
+        s.create_folder("Drafts")
+        msg, _ = build_message("alice@test.local", ["bob@test.local"], "Angebot für Müller", "Hallo Müller",
+                               keep_bcc=True, allow_no_recipient=True)
+        s.append("Drafts", to_wire(msg), flags=["\\Draft", "\\Seen"])
+        hits = s.search("Drafts", SearchCriteria(subject="Müller"))
+        assert len(hits) == 1
+        meta = s.fetch_metadata("Drafts", hits)
+        assert meta[0].subject == "Angebot für Müller" and "\\Draft" in meta[0].flags
+        parsed = parse_message(s.fetch_raw("Drafts", hits[0]))
+        assert "Hallo Müller" in parsed.text
+        assert s.search("Drafts", SearchCriteria(subject="gibtsnicht")) == []
+
+
+def test_send_then_receive_and_flag_and_move(greenmail):
+    msg, rcpt = build_message("alice@test.local", ["bob@test.local"], "Ping 123", "body text")
+    send_message(smtp_ep(greenmail), msg, rcpt, allow_private=True, any_port=True)
+    with imap(greenmail, "bob") as s:
+        uids = []
+        for _ in range(20):
+            uids = s.search("INBOX", SearchCriteria(subject="Ping 123"))
+            if uids:
+                break
+            time.sleep(0.5)
+        assert uids, "mail did not arrive"
+        assert s.search("INBOX", SearchCriteria(unseen=True, subject="Ping 123")) == uids
+        s.set_flags("INBOX", uids, add=["\\Seen"])
+        assert s.search("INBOX", SearchCriteria(unseen=True, subject="Ping 123")) == []
+        s.create_folder("Archiv")
+        s.move("INBOX", uids, "Archiv")
+        assert s.search("INBOX", SearchCriteria(subject="Ping 123")) == []
+        assert len(s.search("Archiv", SearchCriteria(subject="Ping 123"))) == 1
+
+
+def test_two_non_ascii_terms_rejected(greenmail):
+    with imap(greenmail) as s, pytest.raises(MailError):
+        s.search("INBOX", SearchCriteria(subject="Müller", text="Größe"))

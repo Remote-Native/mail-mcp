@@ -133,7 +133,7 @@ def build_message(from_addr: str, to: list[str], subject: str, body: str, cc: li
     if not envelope and not allow_no_recipient:
         raise MailError("at least one recipient is required")
     sender = _check_address(from_addr)
-    msg = EmailMessage(policy=policy.SMTPUTF8)
+    msg = EmailMessage()  # default policy: non-ASCII headers become RFC 2047 encoded words
     msg["From"] = str(Address(_clean(from_name, "name"), addr_spec=sender)) if from_name else sender
     if to_l:
         msg["To"] = ", ".join(to_l)
@@ -152,3 +152,8 @@ def build_message(from_addr: str, to: list[str], subject: str, body: str, cc: li
     if html:
         msg.add_alternative(html, subtype="html")
     return msg, envelope
+
+
+def to_wire(msg: EmailMessage) -> bytes:
+    """Serialize with CRLF line endings, as IMAP APPEND and SMTP expect."""
+    return msg.as_bytes(policy=policy.SMTP)
