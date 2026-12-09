@@ -166,3 +166,16 @@ def test_send_reports_recipients_the_server_refused():
 
     s = MailboxService(config(ALL, allowed=["*@x.com"]), imap_factory=FakeImap, smtp_send=Partial())
     assert s.send(["a@x.com", "b@x.com"], "Hi", "Body") == {"sent": True, "recipients": 1, "refused": ["b@x.com"]}
+
+
+def test_new_since_needs_no_permission_and_returns_headers_of_the_new_mail():
+    out = svc(config()).new_since("INBOX", since_uid=1, uidvalidity=7)
+    assert [m.uid for m in out["messages"]] == [2, 3] and out["last_uid"] == 3 and out["reset"] is False
+    assert FakeImap.log[-1] == ("new_since", "INBOX", 1, 7, 50)
+
+
+def test_new_since_without_a_cursor_is_a_baseline_and_is_audited_without_content():
+    ev = []
+    out = svc(config(), ev).new_since("INBOX")
+    assert out["messages"] == [] and out["last_uid"] == 3
+    assert [(e["action"], e["status"]) for e in ev] == [("new_since", "ok")]

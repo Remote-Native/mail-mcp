@@ -1,4 +1,4 @@
-from mail_mcp.engine.imap import Endpoint, Folder, Meta
+from mail_mcp.engine.imap import Endpoint, Folder, Meta, NewMail
 from mail_mcp.engine.message import build_message, to_wire
 from mail_mcp.service import MailboxConfig, Permission
 
@@ -50,6 +50,12 @@ class FakeImap:
 
     def append(self, folder, raw, flags=None):
         FakeImap.log.append(("append", folder, raw, flags))
+
+    def new_since(self, folder, since_uid, uidvalidity=None, limit=50):
+        FakeImap.log.append(("new_since", folder, since_uid, uidvalidity, limit))
+        if since_uid is None or (uidvalidity is not None and uidvalidity != 7):
+            return NewMail(7, 3, [], False, since_uid is not None)
+        return NewMail(7, 3, [u for u in (1, 2, 3) if u > since_uid][:limit], False, False)
 
 
 def config(perms=(), allowed=(), smtp=SMTP, drafts_folder=None, name="info"):
