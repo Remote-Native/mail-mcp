@@ -699,3 +699,12 @@ def test_rotating_the_key_ends_other_sessions_and_claude_connections_but_not_thi
         )
         assert refresh.status_code == 400
         assert "Ihre Postfächer" in here.get("/").text  # the browser that rotated stays signed in
+
+
+def test_the_server_introduces_itself_as_mail_mcp(env):
+    _, key = new_user(env)
+    with client(env) as c:
+        t = connect(c, key)
+        init = {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}
+        info = rpc(c, t["access_token"], "initialize", init).json()["result"]["serverInfo"]
+        assert info["name"] == "Mail MCP"

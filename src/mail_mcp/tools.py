@@ -42,7 +42,7 @@ def build_server(
         )
     security = fastmcp_options.pop("transport_security", security)
     mcp = FastMCP(
-        "mail", instructions=INSTRUCTIONS, stateless_http=True, json_response=True, transport_security=security, **fastmcp_options
+        "Mail MCP", instructions=INSTRUCTIONS, stateless_http=True, json_response=True, transport_security=security, **fastmcp_options
     )
     perms = set(Permission) if register_all else set().union(*(s.cfg.permissions for s in services.values()))
 
