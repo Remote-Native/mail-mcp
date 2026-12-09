@@ -118,7 +118,8 @@ class MailboxService:
     # --- draft ------------------------------------------------------
     def save_draft(self, to, subject, body, cc=None, bcc=None, html=None, in_reply_to=None, references=None):
         self._need(Permission.DRAFT, "save_draft")
-        to, cc, bcc = (self._check_recipients("save_draft", x or []) for x in (to, cc, bcc))
+        # A draft is never sent, so any valid address may appear in it. The allowlist guards sending only.
+        to, cc, bcc = ([check_address(a) for a in x or []] for x in (to, cc, bcc))
         msg, _ = build_message(
             self.cfg.address,
             to,

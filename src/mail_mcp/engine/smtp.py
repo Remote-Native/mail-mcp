@@ -1,5 +1,6 @@
 """SMTP delivery. Connects only to the address netguard pinned."""
 
+import contextlib
 import smtplib
 import socket
 import ssl
@@ -10,15 +11,8 @@ from .message import MailError
 from .netguard import BlockedHost, resolve_public
 
 
-def send_message(
-    ep: Endpoint,
-    msg: EmailMessage,
-    recipients: list[str],
-    allow_private: bool = False,
-    any_port: bool = False,
-    timeout: int = 30,
-    resolver=socket.getaddrinfo,
-) -> None:
+@contextlib.contextmanager
+def _session(ep: Endpoint, allow_private: bool, any_port: bool, timeout: int, resolver):
     ip = resolve_public(ep.host, ep.port, resolver=resolver, allow_private=allow_private, any_port=any_port)
     ctx = ssl.create_default_context()
 
@@ -37,7 +31,7 @@ def send_message(
                 smtp.starttls(context=ctx)
             if ep.security != "none" or smtp.has_extn("auth"):
                 smtp.login(ep.username, ep.password)
-            smtp.send_message(msg, from_addr=str(msg["From"]), to_addrs=recipients)
+            yield smtp
     except smtplib.SMTPAuthenticationError:
         raise MailError("SMTP login failed") from None
     except smtplib.SMTPRecipientsRefused:
@@ -46,3 +40,22 @@ def send_message(
         if isinstance(exc, BlockedHost):
             raise
         raise MailError(f"SMTP send failed: {type(exc).__name__}") from None
+
+
+def send_message(
+    ep: Endpoint,
+    msg: EmailMessage,
+    recipients: list[str],
+    allow_private: bool = False,
+    any_port: bool = False,
+    timeout: int = 30,
+    resolver=socket.getaddrinfo,
+) -> None:
+    with _session(ep, allow_private, any_port, timeout, resolver) as smtp:
+        smtp.send_message(msg, from_addr=str(msg["From"]), to_addrs=recipients)
+
+
+def check_login(ep: Endpoint, allow_private: bool = False, any_port: bool = False, timeout: int = 30, resolver=socket.getaddrinfo) -> None:
+    """Connect and authenticate without sending anything."""
+    with _session(ep, allow_private, any_port, timeout, resolver):
+        pass

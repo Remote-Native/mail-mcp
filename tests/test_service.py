@@ -55,13 +55,13 @@ def test_draft_denied_without_permission():
         svc(config()).save_draft(["a@x.com"], "s", "b")
 
 
-def test_draft_recipients_must_be_allowlisted_empty_list_denies_all():
-    with pytest.raises(PolicyError):
-        svc(config([Permission.DRAFT])).save_draft(["a@x.com"], "s", "b")
-    with pytest.raises(PolicyError):
-        svc(config([Permission.DRAFT], allowed=["*@x.com"])).save_draft(["a@y.com"], "s", "b")
-    with pytest.raises(PolicyError):
-        svc(config([Permission.DRAFT], allowed=["*@x.com"])).save_draft(["a@x.com"], "s", "b", bcc=["e@y.com"])
+def test_draft_to_any_valid_recipient_is_fine_because_a_draft_is_never_sent():
+    svc(config([Permission.DRAFT])).save_draft(["a@x.com"], "s", "b", cc=["c@y.com"], bcc=["e@z.com"])
+
+
+def test_draft_with_invalid_recipient_is_rejected():
+    with pytest.raises(MailError):
+        svc(config([Permission.DRAFT])).save_draft(["not an address"], "s", "b")
 
 
 def test_recipientless_draft_ok_and_goes_to_special_use_folder():
