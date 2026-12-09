@@ -83,7 +83,7 @@ class _UserMailboxes(Mapping):
         uid = int(token.subject)
         return {
             name: MailboxService(cfg, audit=lambda ev, uid=uid: self._store.audit(uid, ev), **self._kw)
-            for name, cfg in self._store.mailboxes(uid).items()
+            for name, cfg in self._store.accessible(uid).items()
         }
 
     def __getitem__(self, name: str) -> MailboxService:
@@ -212,7 +212,15 @@ def build_gateway(
         _, user, csrf = sess
         return html(
             pages.dashboard(
-                base, user.email, csrf, store.mailbox_info(user.id), store.recent_audit(user.id, 15), f"{public}/mcp", error, values
+                base,
+                user.email,
+                csrf,
+                store.mailbox_info(user.id),
+                store.recent_audit(user.id, 15),
+                f"{public}/mcp",
+                error,
+                values,
+                store.shared_info(user.id),
             ),
             status,
         )

@@ -97,22 +97,104 @@ def cmd_mailbox_list(args) -> None:
     store = _store(args)
     for m in store.mailbox_info(_user(store, args.email).id):
         send = f"send to {', '.join(m['allowed_recipients'])}" if m["can_send"] else "draft only"
-        print(f"{m['name']}\t{m['address']}\t{send}")
+        shared = f"\tshared with {', '.join(m['shared_with'])}" if m["shared_with"] else ""
+        print(f"{m['name']}\t{m['address']}\t{send}{shared}")
 
 
-def cmd_mailbox_access(args) -> None:
-    store = _store(args)
-    user = _user(store, args.email)
+def _rights(args) -> set:
     perms = {Permission.DRAFT, Permission.ORGANIZE}
     if args.send:
         if not args.allow:
             sys.exit("--send needs at least one --allow pattern (for example --allow '*@kunde.de'), otherwise nothing could be sent")
         perms.add(Permission.SEND)
+    return perms
+
+
+def _rights_text(args) -> str:
+    return "send enabled for " + ", ".join(args.allow) if args.send else "send disabled"
+
+
+def cmd_mailbox_access(args) -> None:
+    store = _store(args)
+    user = _user(store, args.email)
+    perms = _rights(args)
     try:
         store.set_mailbox_access(user.id, args.name, perms, args.allow or [])
     except StoreError as exc:
         sys.exit(str(exc))
-    print(f"{args.email}/{args.name}: {'send enabled for ' + ', '.join(args.allow) if args.send else 'send disabled'}")
+    print(f"{args.email}/{args.name}: {_rights_text(args)}")
+
+
+def _target(store: Store, args) -> dict:
+    if bool(args.user) == bool(args.group):
+        sys.exit("give exactly one of --user EMAIL or --group NAME")
+    if args.user:
+        return {"user_id": _user(store, args.user).id}
+    gid = store.group_id(args.group)
+    if gid is None:
+        sys.exit(f"no such group: {args.group}")
+    return {"group_id": gid}
+
+
+def cmd_mailbox_grant(args) -> None:
+    store = _store(args)
+    owner = _user(store, args.owner)
+    target = _target(store, args)
+    try:
+        store.grant(owner.id, args.name, _rights(args), args.allow or [], **target)
+    except StoreError as exc:
+        sys.exit(str(exc))
+    print(f"{args.owner}/{args.name} shared with {args.user or 'group ' + args.group}: {_rights_text(args)}")
+
+
+def cmd_mailbox_revoke(args) -> None:
+    store = _store(args)
+    owner = _user(store, args.owner)
+    if not store.revoke(owner.id, args.name, **_target(store, args)):
+        sys.exit("no such grant")
+    print(f"revoked {args.owner}/{args.name} from {args.user or 'group ' + args.group}")
+
+
+def cmd_mailbox_grants(args) -> None:
+    store = _store(args)
+    for g in store.grants(_user(store, args.owner).id if args.owner else None):
+        send = f"send to {', '.join(g['allowed_recipients'])}" if "send" in g["permissions"] else "draft only"
+        print(f"{g['owner']}/{g['mailbox']}\t{g['grantee']}\t{send}")
+
+
+def cmd_group_add(args) -> None:
+    try:
+        _store(args).create_group(args.name)
+    except StoreError as exc:
+        sys.exit(str(exc))
+    print(f"group {args.name} created")
+
+
+def cmd_group_list(args) -> None:
+    for g in _store(args).groups():
+        print(f"{g['name']}\t{', '.join(g['members']) or '(no members)'}")
+
+
+def cmd_group_delete(args) -> None:
+    store = _store(args)
+    gid = store.group_id(args.name)
+    if gid is None:
+        sys.exit(f"no such group: {args.name}")
+    store.delete_group(gid)
+    print(f"group {args.name} deleted, its shares are gone with it")
+
+
+def _member(args, adding: bool) -> None:
+    store = _store(args)
+    gid = store.group_id(args.group)
+    if gid is None:
+        sys.exit(f"no such group: {args.group}")
+    user = _user(store, args.email)
+    if adding:
+        store.add_member(gid, user.id)
+    elif not store.remove_member(gid, user.id):
+        sys.exit(f"{args.email} is not in {args.group}")
+    print(f"{args.email} {'added to' if adding else 'removed from'} {args.group}")
 
 
 def parser() -> argparse.ArgumentParser:
@@ -141,6 +223,21 @@ def parser() -> argparse.ArgumentParser:
     m = add("mailbox-access", cmd_mailbox_access, "email", "name", help="allow or forbid sending for one mailbox")
     m.add_argument("--send", action="store_true", help="allow sending (needs --allow)")
     m.add_argument("--allow", action="append", metavar="PATTERN", help="allowed recipient, e.g. kunde@x.de or '*@kunde.de' (repeatable)")
+    g = add("mailbox-grant", cmd_mailbox_grant, "owner", "name", help="share a mailbox with a user or a group")
+    g.add_argument("--user")
+    g.add_argument("--group")
+    g.add_argument("--send", action="store_true", help="allow sending (needs --allow)")
+    g.add_argument("--allow", action="append", metavar="PATTERN", help="allowed recipient (repeatable)")
+    r = add("mailbox-revoke", cmd_mailbox_revoke, "owner", "name", help="withdraw a share")
+    r.add_argument("--user")
+    r.add_argument("--group")
+    gl = add("mailbox-grants", cmd_mailbox_grants, help="list shares, optionally of one owner")
+    gl.add_argument("owner", nargs="?")
+    add("group-add", cmd_group_add, "name", help="create a group")
+    add("group-list", cmd_group_list, help="list groups and members")
+    add("group-delete", cmd_group_delete, "name", help="delete a group and everything shared with it")
+    add("group-member-add", lambda a: _member(a, True), "group", "email")
+    add("group-member-remove", lambda a: _member(a, False), "group", "email")
     return p
 
 

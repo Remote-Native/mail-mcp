@@ -10,7 +10,7 @@ import secrets
 import sqlite3
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from mail_mcp.engine.imap import Endpoint
 from mail_mcp.service import MailboxConfig, Permission
@@ -37,6 +37,18 @@ CREATE TABLE IF NOT EXISTS mailboxes(
   smtp_host TEXT, smtp_port INTEGER, smtp_security TEXT, smtp_user TEXT,
   secret BLOB NOT NULL, permissions TEXT NOT NULL, allowed_recipients TEXT NOT NULL,
   drafts_folder TEXT, sent_folder TEXT, created REAL NOT NULL, PRIMARY KEY(user_id, name));
+CREATE TABLE IF NOT EXISTS groups(id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL);
+CREATE TABLE IF NOT EXISTS group_members(
+  group_id INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, PRIMARY KEY(group_id, user_id));
+CREATE TABLE IF NOT EXISTS grants(
+  id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL, mailbox_name TEXT NOT NULL,
+  user_id INTEGER REFERENCES users(id) ON DELETE CASCADE, group_id INTEGER REFERENCES groups(id) ON DELETE CASCADE,
+  permissions TEXT NOT NULL, allowed_recipients TEXT NOT NULL,
+  CHECK((user_id IS NULL) != (group_id IS NULL)),
+  FOREIGN KEY(owner_id, mailbox_name) REFERENCES mailboxes(user_id, name) ON DELETE CASCADE);
+CREATE UNIQUE INDEX IF NOT EXISTS grants_user ON grants(owner_id, mailbox_name, user_id) WHERE user_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS grants_group ON grants(owner_id, mailbox_name, group_id) WHERE group_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS oauth_clients(client_id TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS oauth_pending(id_hash TEXT PRIMARY KEY, data TEXT NOT NULL, expires REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS oauth_codes(
@@ -202,29 +214,90 @@ class Store:
     def delete_mailbox(self, user_id: int, name: str) -> bool:
         return self._x("DELETE FROM mailboxes WHERE user_id = ? AND name = ?", (user_id, name)) == 1
 
+    def _config(self, r, owner_id: int) -> MailboxConfig:
+        pw = json.loads(self._vault.decrypt(r["secret"], self._context(owner_id, r["name"])))
+        smtp = Endpoint(r["smtp_host"], r["smtp_port"], r["smtp_security"], r["smtp_user"], pw["smtp"]) if r["smtp_host"] else None
+        return MailboxConfig(
+            name=r["name"],
+            address=r["address"],
+            imap=Endpoint(r["imap_host"], r["imap_port"], r["imap_security"], r["imap_user"], pw["imap"]),
+            smtp=smtp,
+            from_name=r["from_name"],
+            permissions=frozenset(Permission(p) for p in json.loads(r["permissions"])),
+            allowed_recipients=tuple(json.loads(r["allowed_recipients"])),
+            drafts_folder=r["drafts_folder"],
+            sent_folder=r["sent_folder"],
+        )
+
     def mailboxes(self, user_id: int) -> dict[str, MailboxConfig]:
-        out = {}
-        for r in self._q("SELECT * FROM mailboxes WHERE user_id = ? ORDER BY name", (user_id,)):
-            pw = json.loads(self._vault.decrypt(r["secret"], self._context(user_id, r["name"])))
-            smtp = Endpoint(r["smtp_host"], r["smtp_port"], r["smtp_security"], r["smtp_user"], pw["smtp"]) if r["smtp_host"] else None
-            out[r["name"]] = MailboxConfig(
-                name=r["name"],
-                address=r["address"],
-                imap=Endpoint(r["imap_host"], r["imap_port"], r["imap_security"], r["imap_user"], pw["imap"]),
-                smtp=smtp,
-                from_name=r["from_name"],
-                permissions=frozenset(Permission(p) for p in json.loads(r["permissions"])),
-                allowed_recipients=tuple(json.loads(r["allowed_recipients"])),
-                drafts_folder=r["drafts_folder"],
-                sent_folder=r["sent_folder"],
+        """The mailboxes this user owns."""
+        return {r["name"]: self._config(r, user_id) for r in self._q("SELECT * FROM mailboxes WHERE user_id = ? ORDER BY name", (user_id,))}
+
+    def accessible(self, user_id: int) -> dict[str, MailboxConfig]:
+        """Own mailboxes plus those shared with the user, directly or through a group, with the rights of the sharing."""
+        out = self.mailboxes(user_id)
+        for key, owner_id, name, m in self._shared(user_id, set(out)):
+            row = self._q("SELECT * FROM mailboxes WHERE user_id = ? AND name = ?", (owner_id, name))[0]
+            out[key] = replace(
+                self._config(row, owner_id),
+                name=key,
+                permissions=frozenset(Permission(p) for p in m["perms"]),
+                allowed_recipients=tuple(m["rec"]),
             )
         return out
 
+    def _shared(self, user_id: int, taken: set[str]) -> list[tuple[str, int, str, dict]]:
+        """Grants that reach this user, merged per mailbox (rights add up). A mailbox whose name is already taken gets '-<owner id>' appended."""
+        rows = self._q(
+            "SELECT g.owner_id, g.mailbox_name, g.permissions, g.allowed_recipients, o.email AS owner_email, gr.name AS group_name,"
+            " mb.address, mb.smtp_host FROM grants g JOIN users o ON o.id = g.owner_id AND o.disabled = 0"
+            " JOIN mailboxes mb ON mb.user_id = g.owner_id AND mb.name = g.mailbox_name LEFT JOIN groups gr ON gr.id = g.group_id"
+            " WHERE g.owner_id != ? AND (g.user_id = ? OR g.group_id IN (SELECT group_id FROM group_members WHERE user_id = ?))"
+            " ORDER BY g.owner_id, g.mailbox_name, g.id",
+            (user_id, user_id, user_id),
+        )
+        merged: dict[tuple[int, str], dict] = {}
+        for r in rows:
+            m = merged.setdefault(
+                (r["owner_id"], r["mailbox_name"]),
+                {"perms": set(), "rec": [], "via": [], "owner": r["owner_email"], "address": r["address"], "smtp": bool(r["smtp_host"])},
+            )
+            m["perms"] |= set(json.loads(r["permissions"]))
+            m["rec"] += [x for x in json.loads(r["allowed_recipients"]) if x not in m["rec"]]
+            m["via"].append(f"Gruppe {r['group_name']}" if r["group_name"] else "direkt")
+        used, out = set(taken), []
+        for (owner_id, name), m in merged.items():
+            key = name if name not in used else f"{name}-{owner_id}"
+            while key in used:
+                key += "_"
+            used.add(key)
+            out.append((key, owner_id, name, m))
+        return out
+
+    def shared_info(self, user_id: int) -> list[dict]:
+        taken = {r["name"] for r in self._q("SELECT name FROM mailboxes WHERE user_id = ?", (user_id,))}
+        return [
+            {
+                "name": key,
+                "address": m["address"],
+                "owner": m["owner"],
+                "via": ", ".join(sorted(set(m["via"]))),
+                "permissions": sorted(m["perms"]),
+                "allowed_recipients": m["rec"],
+                "can_send": "send" in m["perms"] and m["smtp"] and bool(m["rec"]),
+            }
+            for key, _, _, m in self._shared(user_id, taken)
+        ]
+
     def mailbox_info(self, user_id: int) -> list[dict]:
         rows = self._q("SELECT * FROM mailboxes WHERE user_id = ? ORDER BY name", (user_id,))
+        shared: dict[str, list[str]] = {}
+        for g in self.grants(user_id):
+            shared.setdefault(g["mailbox"], []).append(g["grantee"])
         return [
             {
                 "name": r["name"],
+                "shared_with": shared.get(r["name"], []),
                 "address": r["address"],
                 "imap": f"{r['imap_host']}:{r['imap_port']}",
                 "smtp": f"{r['smtp_host']}:{r['smtp_port']}" if r["smtp_host"] else None,
@@ -242,6 +315,80 @@ class Store:
         )
         if n != 1:
             raise StoreError(f"no mailbox {name!r} for this user")
+
+    # --- groups and grants ----------------------------------------------------
+    def create_group(self, name: str) -> int:
+        if not NAME_RE.match(name):
+            raise StoreError("group name: 1 to 32 characters, lowercase letters, digits, - and _, starting with a letter or digit")
+        try:
+            with self._lock:
+                row_id = self._db.execute("INSERT INTO groups(name) VALUES(?)", (name,)).lastrowid
+                assert row_id is not None
+                return row_id
+        except sqlite3.IntegrityError:
+            raise StoreError("group already exists") from None
+
+    def group_id(self, name: str) -> int | None:
+        rows = self._q("SELECT id FROM groups WHERE name = ?", (name,))
+        return rows[0]["id"] if rows else None
+
+    def groups(self) -> list[dict]:
+        return [
+            {"name": g["name"], "members": [m["email"] for m in self._q(
+                "SELECT u.email FROM group_members gm JOIN users u ON u.id = gm.user_id WHERE gm.group_id = ? ORDER BY u.email", (g["id"],))]}
+            for g in self._q("SELECT * FROM groups ORDER BY name")
+        ]  # fmt: skip
+
+    def delete_group(self, group_id: int) -> bool:
+        return self._x("DELETE FROM groups WHERE id = ?", (group_id,)) == 1  # members and grants go with it
+
+    def add_member(self, group_id: int, user_id: int) -> None:
+        self._x("INSERT OR IGNORE INTO group_members(group_id, user_id) VALUES(?, ?)", (group_id, user_id))
+
+    def remove_member(self, group_id: int, user_id: int) -> bool:
+        return self._x("DELETE FROM group_members WHERE group_id = ? AND user_id = ?", (group_id, user_id)) == 1
+
+    def grant(
+        self, owner_id: int, name: str, permissions, allowed_recipients, *, user_id: int | None = None, group_id: int | None = None
+    ) -> None:
+        """Share one of the owner's mailboxes with a user or a group, with the rights given here (not the owner's)."""
+        if (user_id is None) == (group_id is None):
+            raise ValueError("give either a user or a group")
+        if user_id == owner_id:
+            raise StoreError("the owner already has this mailbox")
+        col, who = ("user_id", user_id) if user_id is not None else ("group_id", group_id)
+        perms = json.dumps(sorted(Permission(p).value for p in permissions))
+        recipients = json.dumps(list(allowed_recipients))
+        if not self._q("SELECT 1 FROM mailboxes WHERE user_id = ? AND name = ?", (owner_id, name)):
+            raise StoreError(f"no mailbox {name!r} for this owner")
+        if self._x(f"UPDATE grants SET permissions = ?, allowed_recipients = ? WHERE owner_id = ? AND mailbox_name = ? AND {col} = ?",
+                   (perms, recipients, owner_id, name, who)) == 0:  # fmt: skip
+            self._x(
+                f"INSERT INTO grants(owner_id, mailbox_name, {col}, permissions, allowed_recipients) VALUES(?, ?, ?, ?, ?)",
+                (owner_id, name, who, perms, recipients),
+            )
+
+    def revoke(self, owner_id: int, name: str, *, user_id: int | None = None, group_id: int | None = None) -> bool:
+        col, who = ("user_id", user_id) if user_id is not None else ("group_id", group_id)
+        return self._x(f"DELETE FROM grants WHERE owner_id = ? AND mailbox_name = ? AND {col} = ?", (owner_id, name, who)) == 1
+
+    def grants(self, owner_id: int | None = None) -> list[dict]:
+        rows = self._q(
+            "SELECT g.*, o.email AS owner_email, u.email AS user_email, gr.name AS group_name FROM grants g"
+            " JOIN users o ON o.id = g.owner_id LEFT JOIN users u ON u.id = g.user_id LEFT JOIN groups gr ON gr.id = g.group_id"
+            " WHERE (? IS NULL OR g.owner_id = ?) ORDER BY o.email, g.mailbox_name, g.id",
+            (owner_id, owner_id),
+        )
+        return [
+            {
+                "owner": r["owner_email"],
+                "mailbox": r["mailbox_name"],
+                "grantee": r["user_email"] or f"group:{r['group_name']}",
+                "permissions": json.loads(r["permissions"]),
+                "allowed_recipients": json.loads(r["allowed_recipients"]),
+            }
+            for r in rows
+        ]
 
     # --- audit ----------------------------------------------------------------
     def audit(self, user_id: int, event: dict) -> None:

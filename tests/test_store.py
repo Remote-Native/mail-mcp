@@ -160,3 +160,124 @@ def test_audit_is_per_user_newest_first_and_capped(store, clock):
     store.audit(b, {"mailbox": "ap", "action": "other", "status": "ok", "reason": ""})
     rows = store.recent_audit(a, 3)
     assert [r["action"] for r in rows] == ["a4", "a3", "a2"]
+
+
+# --- sharing: grants to users and groups --------------------------------------------
+@pytest.fixture
+def team(store):
+    ids = {n: store.create_user(f"{n}@micfil.com") for n in ("anna", "ben", "cara", "dora")}
+    store.add_mailbox(ids["anna"], spec("info"))
+    return type("Team", (), {"store": store, "id": ids})
+
+
+D = {Permission.DRAFT, Permission.ORGANIZE}
+
+
+def test_nothing_is_shared_by_default(team):
+    assert list(team.store.accessible(team.id["ben"])) == [] and team.store.shared_info(team.id["ben"]) == []
+    assert list(team.store.accessible(team.id["anna"])) == ["info"]
+
+
+def test_direct_grant_gives_the_grantee_the_mailbox_with_the_grants_rights_and_the_owners_password(team):
+    s, i = team.store, team.id
+    s.grant(i["anna"], "info", D, [], user_id=i["ben"])
+    cfg = s.accessible(i["ben"])["info"]
+    assert cfg.imap.password == "geheim-ü" and cfg.permissions == D and cfg.allowed_recipients == ()
+    assert list(s.accessible(i["cara"])) == []  # nobody else gets it
+    info = s.shared_info(i["ben"])[0]
+    assert info["owner"] == "anna@micfil.com" and info["via"] == "direkt" and not info["can_send"]
+    assert s.mailbox_info(i["anna"])[0]["shared_with"] == ["ben@micfil.com"]
+
+
+def test_grant_rights_are_independent_of_the_owners(team):
+    s, i = team.store, team.id
+    s.set_mailbox_access(i["anna"], "info", {Permission.DRAFT, Permission.SEND}, ["*@kunde.de"])
+    s.grant(i["anna"], "info", D, [], user_id=i["ben"])
+    assert Permission.SEND not in s.accessible(i["ben"])["info"].permissions
+    s.grant(i["anna"], "info", D | {Permission.SEND}, ["x@kunde.de"], user_id=i["ben"])  # updates in place
+    cfg = s.accessible(i["ben"])["info"]
+    assert Permission.SEND in cfg.permissions and cfg.allowed_recipients == ("x@kunde.de",)
+    assert len(s.grants(i["anna"])) == 1
+
+
+def test_group_grant_reaches_members_only_and_follows_membership(team):
+    s, i = team.store, team.id
+    gid = s.create_group("buchhaltung")
+    s.add_member(gid, i["ben"])
+    s.add_member(gid, i["ben"])  # idempotent
+    s.grant(i["anna"], "info", D, [], group_id=gid)
+    assert "info" in s.accessible(i["ben"]) and "info" not in s.accessible(i["cara"])
+    assert s.shared_info(i["ben"])[0]["via"] == "Gruppe buchhaltung"
+    s.add_member(gid, i["cara"])
+    assert "info" in s.accessible(i["cara"])
+    assert s.remove_member(gid, i["cara"]) and not s.remove_member(gid, i["cara"])
+    assert "info" not in s.accessible(i["cara"])
+    assert s.groups() == [{"name": "buchhaltung", "members": ["ben@micfil.com"]}]
+
+
+def test_rights_from_direct_and_group_grants_add_up(team):
+    s, i = team.store, team.id
+    gid = s.create_group("vertrieb")
+    s.add_member(gid, i["ben"])
+    s.grant(i["anna"], "info", D, [], user_id=i["ben"])
+    s.grant(i["anna"], "info", D | {Permission.SEND}, ["*@kunde.de"], group_id=gid)
+    cfg = s.accessible(i["ben"])["info"]
+    assert Permission.SEND in cfg.permissions and cfg.allowed_recipients == ("*@kunde.de",)
+    assert s.shared_info(i["ben"])[0]["via"] == "Gruppe vertrieb, direkt" and s.shared_info(i["ben"])[0]["can_send"]
+    assert len(s.accessible(i["ben"])) == 1  # one mailbox, not two
+
+
+def test_revoke_withdraws_access_and_reports_unknown_grants(team):
+    s, i = team.store, team.id
+    s.grant(i["anna"], "info", D, [], user_id=i["ben"])
+    assert s.revoke(i["anna"], "info", user_id=i["ben"]) and "info" not in s.accessible(i["ben"])
+    assert not s.revoke(i["anna"], "info", user_id=i["ben"])
+
+
+def test_deleting_the_mailbox_the_group_or_the_user_removes_the_shares(team):
+    s, i = team.store, team.id
+    gid = s.create_group("g")
+    s.add_member(gid, i["ben"])
+    s.grant(i["anna"], "info", D, [], group_id=gid)
+    s.grant(i["anna"], "info", D, [], user_id=i["cara"])
+    assert s.delete_group(gid) and "info" not in s.accessible(i["ben"]) and "info" in s.accessible(i["cara"])
+    s.delete_mailbox(i["anna"], "info")
+    assert s.grants() == [] and s.accessible(i["cara"]) == {}
+
+
+def test_disabled_owner_suspends_the_shares(team):
+    s, i = team.store, team.id
+    s.grant(i["anna"], "info", D, [], user_id=i["ben"])
+    s.set_disabled(i["anna"], True)
+    assert s.accessible(i["ben"]) == {} and s.shared_info(i["ben"]) == []
+    s.set_disabled(i["anna"], False)
+    assert "info" in s.accessible(i["ben"])
+
+
+def test_shared_mailbox_with_a_taken_name_gets_a_distinct_name(team):
+    s, i = team.store, team.id
+    s.add_mailbox(i["ben"], spec("info", pw="bens-eigenes"))
+    s.add_mailbox(i["cara"], spec("info", pw="caras"))
+    s.grant(i["anna"], "info", D, [], user_id=i["ben"])
+    s.grant(i["cara"], "info", D, [], user_id=i["ben"])
+    got = s.accessible(i["ben"])
+    assert got["info"].imap.password == "bens-eigenes"  # own mailbox keeps its name
+    assert got[f"info-{i['anna']}"].imap.password == "geheim-ü" and got[f"info-{i['cara']}"].imap.password == "caras"
+    assert [m["name"] for m in s.shared_info(i["ben"])] == [f"info-{i['anna']}", f"info-{i['cara']}"]
+
+
+def test_grant_input_is_checked(team):
+    s, i = team.store, team.id
+    with pytest.raises(StoreError, match="no mailbox"):
+        s.grant(i["anna"], "nope", D, [], user_id=i["ben"])
+    with pytest.raises(StoreError, match="owner already"):
+        s.grant(i["anna"], "info", D, [], user_id=i["anna"])
+    with pytest.raises(ValueError):
+        s.grant(i["anna"], "info", D, [])
+    with pytest.raises(ValueError):
+        s.grant(i["anna"], "info", D, [], user_id=i["ben"], group_id=1)
+    s.create_group("g")
+    with pytest.raises(StoreError, match="exists"):
+        s.create_group("g")
+    with pytest.raises(StoreError, match="group name"):
+        s.create_group("Bad Name")
