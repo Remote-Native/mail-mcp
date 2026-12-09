@@ -39,7 +39,7 @@ Claude  --OAuth + MCP over HTTPS-->  Traefik  -->  gateway (one process)
 2. The user opens the link and presses the button once. They get a personal access key, shown once, and are signed in.
 3. They add mailboxes on the start page. The gateway test-logs in to IMAP (and SMTP) before saving.
 4. In Claude they press Connect on the connector. Claude opens the gateway, the user signs in with the key (or is already signed in) and approves.
-5. Lost key: the user asks the admin for a new invite link. Disconnect all Claude sessions or rotate the key from the start page at any time.
+5. Lost key: the user asks the admin for a new invite link. Disconnect all Claude sessions or rotate the key from the start page at any time. Rotating also ends every other web session and all Claude connections; only the browser that rotated stays signed in.
 
 The access key is a bearer secret, like a password. A password plus TOTP login can replace it later without touching the OAuth part.
 
@@ -62,6 +62,7 @@ A mailbox belongs to the person who entered it, and only that person knows its p
 | One user reading another's mail | Mailboxes resolved from the token's user (own, directly granted, or via group) on every call; vault context binds a row to its owner; isolation test through the full OAuth flow. |
 | Database theft | Passwords encrypted, key in a separate 600 file, never returned or logged. Tokens, keys and invites are stored as hashes. |
 | Prompt injection from mail content | Content is flagged as untrusted; no delete; drafts only by default; sending needs an admin plus an allowlist; attachments are not downloaded. |
+| Forwarded consent link | The redirect from /authorize sets a cookie (HttpOnly, SameSite=Lax) holding the request id; the consent page refuses a browser without it. |
 | Token theft | Access tokens 1 h, refresh tokens rotate, exact redirect allowlist (Claude callbacks and loopback), S256 only. |
 | Brute force | Per-IP failure limit on login. Access keys carry 256 bits. |
 | Container | Non-root, read-only root filesystem, no capabilities, no-new-privileges, memory limit. |

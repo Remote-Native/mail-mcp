@@ -185,6 +185,10 @@ class Store:
     def delete_session(self, token: str) -> None:
         self._x("DELETE FROM sessions WHERE token_hash = ?", (_hash(token),))
 
+    def delete_user_sessions(self, user_id: int, keep: str | None = None) -> None:
+        """End every web session of a user, except the one whose token is given."""
+        self._x("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?", (user_id, _hash(keep) if keep else ""))
+
     # --- mailboxes ------------------------------------------------------------
     @staticmethod
     def _context(user_id: int, name: str) -> bytes:

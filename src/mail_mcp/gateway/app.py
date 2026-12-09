@@ -42,6 +42,40 @@ _HEADERS = {
 }
 
 
+_CONSENT_TTL = 600
+
+
+def _consent_cookie(request_id: str) -> str:
+    return f"mm_c_{request_id[:10]}"
+
+
+class _ConsentBinding:
+    """Ties a consent request to the browser that started it: the redirect from /authorize to the consent page also
+    sets a cookie holding the request id. A link forwarded to someone else's browser then has no matching cookie."""
+
+    def __init__(self, app, public: str, base: str, secure: bool):
+        self.app, self._prefix, self._path, self._secure = app, f"{public}/consent?request=", base or "/", secure
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or not scope["path"].endswith("/authorize"):
+            await self.app(scope, receive, send)
+            return
+
+        async def bind(message):
+            if message["type"] == "http.response.start":
+                location = dict(message["headers"]).get(b"location", b"").decode()
+                if location.startswith(self._prefix):
+                    rid = location[len(self._prefix) :]
+                    cookie = f"{_consent_cookie(rid)}={rid}; Max-Age={_CONSENT_TTL}; Path={self._path}; HttpOnly; SameSite=lax"
+                    message = {
+                        **message,
+                        "headers": [*message["headers"], (b"set-cookie", (cookie + ("; Secure" if self._secure else "")).encode())],
+                    }
+            await send(message)
+
+        await self.app(scope, receive, bind)
+
+
 class Limiter:
     """Counts failures per key inside a sliding window."""
 
@@ -279,7 +313,11 @@ def build_gateway(
         sess = session(request)
         if not csrf_ok(sess, await form(request)):
             return PlainTextResponse("forbidden", 403)
-        return html(pages.key_page(base, store.new_key(sess[1].id), f"{public}/mcp"))
+        key = store.new_key(sess[1].id)
+        store.delete_user_sessions(sess[1].id, keep=sess[0])  # a leaked key must not leave other sign-ins alive
+        store.oauth_drop_user_tokens(sess[1].id)
+        store.audit(sess[1].id, {"action": "key_rotated", "status": "ok"})
+        return html(pages.key_page(base, key, f"{public}/mcp"))
 
     @mcp.custom_route("/disconnect", methods=["POST"])
     async def disconnect(request: Request) -> Response:
@@ -325,6 +363,8 @@ def build_gateway(
         pending = provider.pending(req_id)
         if pending is None:
             return html(pages.not_found(), 404)
+        if not hmac.compare_digest(request.cookies.get(_consent_cookie(req_id), ""), req_id):
+            return html(pages.other_browser(), 400)
         if request.method == "GET":
             if sess is None:
                 return redirect(f"/login?next={quote(f'/consent?request={req_id}', safe='')}")
@@ -336,7 +376,9 @@ def build_gateway(
             return html(pages.not_found(), 404)
         if f.get("decision") == "allow":
             store.audit(sess[1].id, {"action": "claude_connected", "status": "ok", "reason": pending["client_name"][:60]})
-        return RedirectResponse(target, 303, headers=_HEADERS)
+        resp = RedirectResponse(target, 303, headers=_HEADERS)
+        resp.delete_cookie(_consent_cookie(req_id), path=base or "/")
+        return resp
 
     if base:  # RFC 8414 looks the metadata up under the issuer's path, which the reverse proxy does not strip
 
@@ -345,4 +387,6 @@ def build_gateway(
             meta = build_metadata(auth.issuer_url, None, registration, revocation)
             return JSONResponse(meta.model_dump(mode="json", exclude_none=True))
 
-    return mcp.streamable_http_app()
+    app = mcp.streamable_http_app()
+    app.add_middleware(_ConsentBinding, public=public, base=base, secure=secure_cookies)
+    return app

@@ -643,3 +643,59 @@ def test_dashboard_shows_what_is_shared_with_whom(shared):
         and "Entfernen" not in ben_page.split("Mit Ihnen geteilt")[1].split("Postfach hinzufügen")[0]
     )
     assert "Mit Ihnen geteilt" not in dora_page and "info@micfil.com" not in dora_page
+
+
+# --- review fixes: consent is bound to the browser that started it; rotating the key ends every other access ---
+def test_a_consent_link_forwarded_to_another_browser_is_refused(env):
+    _, key = new_user(env)
+    attacker, victim = client(env), client(env)  # two browsers; no lifespan needed for plain pages
+    if True:
+        cid = register(attacker).json()["client_id"]
+        consent = start(attacker, cid, pkce()[1])  # the attacker starts the flow in their own browser
+        link = f"{consent.path}?{consent.query}"
+        token = login(victim, key)  # the victim signs in and opens the forwarded link
+        r = victim.get(link)
+        assert r.status_code == 400 and "anderen Browser" in r.text and 'value="allow"' not in r.text
+        req = parse_qs(consent.query)["request"][0]
+        r = victim.post("/consent", data={"csrf": token, "request": req, "decision": "allow"})
+        assert r.status_code == 400 and "location" not in r.headers
+        assert env.store.oauth_pending(req) is not None  # nothing was approved or dropped
+
+
+def test_the_consent_cookie_is_locked_down_and_removed_once_decided(env):
+    _, key = new_user(env)
+    with client(env) as c:
+        login(c, key)
+        cid = register(c).json()["client_id"]
+        r = c.get(
+            "/authorize",
+            params={"response_type": "code", "client_id": cid, "redirect_uri": CALLBACK, "code_challenge": pkce()[1],
+                    "code_challenge_method": "S256", "state": "st1", "scope": "mail"},
+        )  # fmt: skip
+        cookie = r.headers["set-cookie"]
+        assert all(flag in cookie for flag in ("HttpOnly", "SameSite=lax", "Secure", "Max-Age=600"))
+        consent = urlparse(r.headers["location"])
+        page = c.get(f"{consent.path}?{consent.query}").text
+        done = c.post(
+            "/consent",
+            data={"csrf": re.search(r'name="csrf" value="([^"]+)"', page).group(1),
+                  "request": parse_qs(consent.query)["request"][0], "decision": "allow"},
+        )  # fmt: skip
+        assert done.status_code == 303 and "Max-Age=0" in done.headers["set-cookie"]
+
+
+def test_rotating_the_key_ends_other_sessions_and_claude_connections_but_not_this_one(env):
+    _, key = new_user(env)
+    here = client(env)  # a second browser without lifespan
+    with client(env) as elsewhere:
+        tokens = connect(elsewhere, key)  # a leaked key was used to sign in and connect a Claude
+        token = login(here, key)
+        assert rpc(elsewhere, tokens["access_token"], "tools/list").status_code == 200
+        assert here.post("/key", data={"csrf": token}).status_code == 200
+        assert "Angemeldet als" not in elsewhere.get("/").text  # signed out
+        assert rpc(elsewhere, tokens["access_token"], "tools/list").status_code == 401
+        refresh = elsewhere.post(
+            "/token", data={"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"], "client_id": tokens["client_id"]}
+        )
+        assert refresh.status_code == 400
+        assert "Ihre Postfächer" in here.get("/").text  # the browser that rotated stays signed in
