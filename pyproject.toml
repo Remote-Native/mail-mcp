@@ -3,7 +3,10 @@ name = "mail-mcp"
 version = "0.1.0"
 description = "Multi-user MCP server for standard IMAP/SMTP mailboxes"
 requires-python = ">=3.11"
-dependencies = ["mcp>=1.30,<2"]
+dependencies = ["mcp>=1.30,<2", "cryptography>=43", "starlette>=0.40", "uvicorn>=0.30"]
+
+[project.scripts]
+mail-mcp = "mail_mcp.cli:main"
 
 [project.optional-dependencies]
 dev = ["pytest", "pytest-asyncio", "pytest-cov", "ruff", "mypy", "pip-audit"]
@@ -27,6 +30,7 @@ target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM"]
+ignore = ["E501"]  # ruff format owns line length; HTML and SQL strings stay readable
 
 [tool.mypy]
 python_version = "3.11"

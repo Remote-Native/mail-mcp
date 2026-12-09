@@ -12,9 +12,9 @@ class Smtp:
         pass
 
 
-def make(perms=(), allowed=()):
+def make(perms=(), allowed=(), **kw):
     svc = MailboxService(config(perms, allowed), imap_factory=FakeImap, smtp_send=Smtp())
-    return build_server({"info": svc})
+    return build_server({"info": svc}, **kw)
 
 
 async def names(mcp):
@@ -60,8 +60,35 @@ async def test_unknown_mailbox_and_bad_date_are_errors():
 
 
 async def test_policy_denial_surfaces_as_tool_error():
-    mcp = make([Permission.DRAFT])
-    with pytest.raises(Exception, match="allow"):
-        await mcp.call_tool("mail_save_draft", {"mailbox": "info", "to": ["a@x.com"], "subject": "s", "body": "b"})
+    mcp = make([Permission.DRAFT], register_all=True)
+    with pytest.raises(Exception, match="not allowed"):
+        await mcp.call_tool("mail_send", {"mailbox": "info", "to": ["a@x.com"], "subject": "s", "body": "b"})
     out = await call(mcp, "mail_save_draft", {"mailbox": "info", "to": [], "subject": "s", "body": "b"})
     assert out["saved"] is True
+
+
+async def test_register_all_lists_every_tool_regardless_of_permissions():
+    assert await names(make(register_all=True)) >= {"mail_save_draft", "mail_mark", "mail_move", "mail_send"}
+
+
+async def test_services_can_be_a_live_mapping():
+    from collections.abc import Mapping
+
+    class Live(Mapping):
+        def __init__(self):
+            self.data = {}
+
+        def __getitem__(self, k):
+            return self.data[k]
+
+        def __iter__(self):
+            return iter(self.data)
+
+        def __len__(self):
+            return len(self.data)
+
+    live = Live()
+    mcp = build_server(live, register_all=True)
+    assert (await call(mcp, "mail_accounts", {}))["mailboxes"] == []
+    live.data["info"] = MailboxService(config([Permission.DRAFT]), imap_factory=FakeImap, smtp_send=Smtp())
+    assert (await call(mcp, "mail_accounts", {}))["mailboxes"][0]["name"] == "info"

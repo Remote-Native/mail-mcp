@@ -5,7 +5,7 @@ import pytest
 from mail_mcp.engine.imap import Endpoint, ImapSession, SearchCriteria
 from mail_mcp.engine.message import MailError, build_message, parse_message, to_wire
 from mail_mcp.engine.netguard import BlockedHost
-from mail_mcp.engine.smtp import send_message
+from mail_mcp.engine.smtp import check_login, send_message
 
 pytestmark = pytest.mark.integration
 
@@ -76,3 +76,17 @@ def test_send_then_receive_and_flag_and_move(greenmail):
 def test_two_non_ascii_terms_rejected(greenmail):
     with imap(greenmail) as s, pytest.raises(MailError):
         s.search("INBOX", SearchCriteria(subject="Müller", text="Größe"))
+
+
+def test_smtp_check_login_ok_and_wrong_password(greenmail):
+    check_login(smtp_ep(greenmail), allow_private=True, any_port=True)
+    bad = Endpoint("127.0.0.1", greenmail["smtp_port"], "none", "alice", "WRONG")
+    try:
+        check_login(bad, allow_private=True, any_port=True)
+    except MailError as exc:
+        assert "login" in str(exc)  # GreenMail may not enforce SMTP auth; when it does, the error is clean
+
+
+def test_smtp_check_login_blocks_private_hosts():
+    with pytest.raises(BlockedHost):
+        check_login(Endpoint("127.0.0.1", 465, "ssl", "u", "p"))

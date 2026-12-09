@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from collections.abc import Mapping
 from dataclasses import asdict
 from datetime import date
 
@@ -25,14 +26,25 @@ def _date(value: str | None, what: str) -> date | None:
         raise ValueError(f"{what} must be a date like 2026-12-31") from None
 
 
-def build_server(services: dict[str, MailboxService], allowed_hosts: list[str] | None = None, max_chars: int = 60000) -> FastMCP:
+def build_server(
+    services: Mapping[str, MailboxService],
+    allowed_hosts: list[str] | None = None,
+    max_chars: int = 60000,
+    register_all: bool = False,
+    **fastmcp_options,
+) -> FastMCP:
+    """services may be a live mapping (the gateway resolves it per request). register_all lists every tool,
+    leaving the permission check to the mailbox service."""
     security = None
     if allowed_hosts:
         security = TransportSecuritySettings(
             enable_dns_rebinding_protection=True, allowed_hosts=allowed_hosts, allowed_origins=[f"https://{h}" for h in allowed_hosts]
         )
-    mcp = FastMCP("mail", instructions=INSTRUCTIONS, stateless_http=True, json_response=True, transport_security=security)
-    perms = set().union(*(s.cfg.permissions for s in services.values())) if services else set()
+    security = fastmcp_options.pop("transport_security", security)
+    mcp = FastMCP(
+        "mail", instructions=INSTRUCTIONS, stateless_http=True, json_response=True, transport_security=security, **fastmcp_options
+    )
+    perms = set(Permission) if register_all else set().union(*(s.cfg.permissions for s in services.values()))
 
     def svc(name: str) -> MailboxService:
         if name not in services:
