@@ -66,8 +66,27 @@ def _html_to_text(html: str) -> str:
     return re.sub(r"\n\s*\n+", "\n\n", "".join(p.parts)).strip()
 
 
+_NEEDS_QUOTES = re.compile(r'[",;<>()@:\\.\[\]]')
+
+
 def _addr_list(value) -> list[str]:
-    return [a.strip() for a in str(value).split(",")] if value else []
+    """Split an address header at real separators only: a comma inside a quoted display name stays in the name."""
+
+    def one(name: str, addr: str) -> str:
+        if not name:
+            return addr
+        if _NEEDS_QUOTES.search(name):
+            name = '"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"'
+        return f"{name} <{addr}>"
+
+    return [one(n, a) for n, a in getaddresses([str(value)]) if a] if value else []
+
+
+def _content(part) -> str:
+    try:
+        return part.get_content()
+    except LookupError:  # an unknown charset label: show what is readable rather than fail the whole message
+        return (part.get_payload(decode=True) or b"").decode("utf-8", "replace")
 
 
 def parse_message(raw: bytes, max_body_chars: int = 100_000) -> ParsedMessage:
@@ -85,9 +104,9 @@ def parse_message(raw: bytes, max_body_chars: int = 100_000) -> ParsedMessage:
     plain = msg.get_body(preferencelist=("plain",))
     html = msg.get_body(preferencelist=("html",))
     if plain is not None:
-        p.text = plain.get_content()
+        p.text = _content(plain)
     if html is not None:
-        p.html = html.get_content()
+        p.html = _content(html)
         if not p.text:
             p.text = _html_to_text(p.html)
     for part in msg.iter_attachments():

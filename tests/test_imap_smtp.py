@@ -90,3 +90,29 @@ def test_smtp_check_login_ok_and_wrong_password(greenmail):
 def test_smtp_check_login_blocks_private_hosts():
     with pytest.raises(BlockedHost):
         check_login(Endpoint("127.0.0.1", 465, "ssl", "u", "p"))
+
+
+def test_search_terms_with_control_characters_are_rejected_before_they_reach_the_wire():
+    from mail_mcp.engine.imap import _astring
+
+    with pytest.raises(MailError, match="control"):
+        _astring("x\r\nA9 DELETE INBOX")
+    assert _astring('a "b" \\c') == '"a \\"b\\" \\\\c"'
+
+
+def test_send_message_returns_the_recipients_the_server_refused(monkeypatch):
+    import contextlib
+
+    from mail_mcp.engine import smtp as smtp_mod
+
+    class Server:
+        def send_message(self, msg, from_addr, to_addrs):
+            return {"b@x.com": (550, b"no such user")}
+
+    @contextlib.contextmanager
+    def fake_session(*a, **k):
+        yield Server()
+
+    monkeypatch.setattr(smtp_mod, "_session", fake_session)
+    msg, rcpt = build_message("me@x.com", ["a@x.com", "b@x.com"], "s", "b")
+    assert smtp_mod.send_message(Endpoint("smtp.x.com", 465, "ssl", "u", "p"), msg, rcpt) == ["b@x.com"]

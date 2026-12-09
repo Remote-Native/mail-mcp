@@ -69,6 +69,8 @@ def _quote(name: str) -> str:
 
 
 def _astring(value: str) -> str:
+    if re.search(r"[\x00-\x1f\x7f]", value):
+        raise MailError("search terms must not contain control characters")
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 

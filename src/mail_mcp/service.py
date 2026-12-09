@@ -4,6 +4,7 @@ Reading is always allowed. Everything else is a permission an admin grants. Ther
 and moving mail into a trash folder counts as deleting.
 """
 
+import re
 import time
 from dataclasses import dataclass
 from enum import StrEnum
@@ -155,7 +156,7 @@ class MailboxService:
         self._need(Permission.ORGANIZE, "move")
         with self._session() as s:
             trash = {f.name for f in s.list_folders() if f.special in ("trash",)}
-            if dest in trash or dest.strip().lower() in _TRASH_NAMES:
+            if dest in trash or dest.strip().lower() in _TRASH_NAMES or re.split(r"[./]", dest.strip().lower())[-1] in _TRASH_NAMES:
                 self._deny("move", "trash", "moving mail to a trash folder would delete it, which is not allowed")
             s.move(folder, uids, dest)
         self._log("move", "ok")
@@ -180,13 +181,13 @@ class MailboxService:
             references=references,
             from_name=self.cfg.from_name,
         )
-        self._smtp(self.cfg.smtp, msg, rcpt, **self._net)
+        refused = list(self._smtp(self.cfg.smtp, msg, rcpt, **self._net) or [])
         self._log("send", "ok")
         try:  # keep a copy; failing to do so must not turn a delivered mail into an error
             with self._session() as s:
                 folder = self._folder_of(s, "sent", self.cfg.sent_folder)
                 if folder:
                     s.append(folder, to_wire(msg), flags=["\\Seen"])
-        except MailError:
-            pass
-        return {"sent": True, "recipients": len(rcpt)}
+        except Exception:  # noqa: BLE001 - the mail is already out; any failure here (timeout, abort, blocked host) is only logged
+            self._log("save_sent_copy", "error")
+        return {"sent": True, "recipients": len(rcpt) - len(refused), **({"refused": refused} if refused else {})}

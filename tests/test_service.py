@@ -133,3 +133,36 @@ def test_move_to_trash_is_refused_because_it_is_deleting(dest):
     with pytest.raises(PolicyError, match="trash"):
         svc(config([Permission.ORGANIZE])).move("INBOX", [1], dest)
     assert not any(e[0] == "move" for e in FakeImap.log)
+
+
+@pytest.mark.parametrize("dest", ["INBOX.Trash", "INBOX/Papierkorb", "[Gmail]/Trash", "INBOX.Deleted Items"])
+def test_move_into_a_nested_trash_folder_is_refused_too(dest):
+    with pytest.raises(PolicyError, match="trash"):
+        svc(config([Permission.ORGANIZE])).move("INBOX", [1], dest)
+    assert not any(e[0] == "move" for e in FakeImap.log)
+
+
+def test_move_into_a_folder_that_merely_contains_a_trash_word_is_fine():
+    svc(config([Permission.ORGANIZE])).move("INBOX", [1], "INBOX.Trash-Reports")
+    assert FakeImap.log[-1][0] == "move"
+
+
+def test_a_failing_sent_copy_does_not_turn_a_delivered_mail_into_an_error():
+    class Broken(FakeImap):
+        def append(self, *a, **k):
+            raise TimeoutError("imap went away")
+
+    smtp = Smtp()
+    s = MailboxService(config(ALL, allowed=["*@x.com"]), imap_factory=Broken, smtp_send=smtp)
+    assert s.send(["a@x.com"], "Hi", "Body")["sent"] is True
+    assert len(smtp.sent) == 1
+
+
+def test_send_reports_recipients_the_server_refused():
+    class Partial(Smtp):
+        def __call__(self, ep, msg, rcpt, **kw):
+            super().__call__(ep, msg, rcpt, **kw)
+            return ["b@x.com"]
+
+    s = MailboxService(config(ALL, allowed=["*@x.com"]), imap_factory=FakeImap, smtp_send=Partial())
+    assert s.send(["a@x.com", "b@x.com"], "Hi", "Body") == {"sent": True, "recipients": 1, "refused": ["b@x.com"]}
