@@ -61,6 +61,15 @@ Der Einladungslink ist danach verbraucht.</p>
     )
 
 
+def other_browser() -> str:
+    return page(
+        "Anderer Browser",
+        "<h1>Anfrage nicht freigegeben</h1><p>Diese Verbindung wurde in einem anderen Browser gestartet. Aus Sicherheitsgründen kann sie hier nicht "
+        "bestätigt werden. Klicken Sie in Claude erneut auf <b>Verbinden</b>, im selben Browser, in dem Sie sich hier anmelden. "
+        "Haben Sie diesen Link von jemand anderem erhalten, klicken Sie nicht auf Erlauben und schließen Sie die Seite.</p>",
+    )
+
+
 def not_found() -> str:
     return page(
         "Nicht gefunden", "<h1>Link ungültig</h1><p>Dieser Link ist abgelaufen oder wurde bereits verwendet. Bitten Sie um einen neuen.</p>"
