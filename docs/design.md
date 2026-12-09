@@ -43,12 +43,23 @@ Claude  --OAuth + MCP over HTTPS-->  Traefik  -->  gateway (one process)
 
 The access key is a bearer secret, like a password. A password plus TOTP login can replace it later without touching the OAuth part.
 
+## Sharing mailboxes
+
+A mailbox belongs to the person who entered it, and only that person knows its password. For shared addresses (`info@`, `rechnungen@`) an admin shares it from the CLI instead of passing the password around:
+
+- `mailbox-grant OWNER NAME --user EMAIL` or `--group NAME`, with `--send --allow PATTERN` to allow sending. Rights are set by the grant, independent of the owner's own rights.
+- A user's access is the sum of their direct grants and the grants of every group they are in. Rights add up per mailbox; it appears once.
+- Revoking a grant, leaving a group or deleting the mailbox takes effect on the next call, even with a token that is still valid. A disabled owner suspends their shares (fail closed).
+- The grantee never sees the password and cannot edit or delete the mailbox. Their activity is audited under their own name. The owner sees who a mailbox is shared with on the start page.
+- A shared mailbox whose name clashes with one the user already has is shown as `name-<owner id>`.
+- Only an admin can create grants, groups and memberships. Nothing here is reachable from the web.
+
 ## Security notes
 
 | Risk | Control |
 |---|---|
 | User-supplied host reaches internal services | Resolve, reject private, loopback and link-local ranges, pin the IP for the connection, mail ports only (143, 993, 465, 587). |
-| One user reading another's mail | Mailboxes resolved from the token's user on every call; vault context binds a row to its owner; isolation test through the full OAuth flow. |
+| One user reading another's mail | Mailboxes resolved from the token's user (own, directly granted, or via group) on every call; vault context binds a row to its owner; isolation test through the full OAuth flow. |
 | Database theft | Passwords encrypted, key in a separate 600 file, never returned or logged. Tokens, keys and invites are stored as hashes. |
 | Prompt injection from mail content | Content is flagged as untrusted; no delete; drafts only by default; sending needs an admin plus an allowlist; attachments are not downloaded. |
 | Token theft | Access tokens 1 h, refresh tokens rotate, exact redirect allowlist (Claude callbacks and loopback), S256 only. |

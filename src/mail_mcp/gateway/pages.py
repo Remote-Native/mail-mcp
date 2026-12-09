@@ -102,6 +102,7 @@ def dashboard(
     mcp_url: str,
     error: str | None = None,
     values: dict | None = None,
+    shared: list[dict] | None = None,
 ) -> str:
     v = values or {}
 
@@ -113,7 +114,8 @@ def dashboard(
 
     rows = "".join(
         f"<tr><td>{esc(b['name'])}</td><td>{esc(b['address'])}<br><span class=muted>IMAP {esc(b['imap'])}"
-        f"{' / SMTP ' + esc(b['smtp']) if b['smtp'] else ' (ohne SMTP)'}</span></td><td>{_perm(b)}</td>"
+        f"{' / SMTP ' + esc(b['smtp']) if b['smtp'] else ' (ohne SMTP)'}</span>"
+        f"{'<br><span class=muted>Freigegeben für: ' + esc(', '.join(b['shared_with'])) + '</span>' if b.get('shared_with') else ''}</td><td>{_perm(b)}</td>"
         f'<td><form method="post" action="{esc(base)}/mailboxes/{esc(b["name"])}/delete">'
         f'<input type="hidden" name="csrf" value="{esc(csrf)}"><button>Entfernen</button></form></td></tr>'
         for b in boxes
@@ -123,6 +125,16 @@ def dashboard(
         if boxes
         else "<p>Noch kein Postfach hinterlegt.</p>"
     )
+    shared_rows = "".join(
+        f"<tr><td>{esc(b['name'])}</td><td>{esc(b['address'])}<br><span class=muted>von {esc(b['owner'])}, über {esc(b['via'])}</span></td>"
+        f"<td>{_perm(b)}</td></tr>"
+        for b in shared or []
+    )
+    shared_table = (
+        f"<h2>Mit Ihnen geteilt</h2><table><tr><th>Name</th><th>Adresse</th><th>Rechte</th></tr>{shared_rows}</table>"
+        if shared_rows
+        else ""
+    )
     log = "".join(
         f"<tr><td>{esc(time.strftime('%d.%m. %H:%M', time.gmtime(a['ts'])))} UTC</td><td>{esc(a['mailbox'] or '')}</td>"
         f"<td>{esc(a['action'])}</td><td>{esc(a['status'])} {esc(a['reason'])}</td></tr>"
@@ -130,7 +142,7 @@ def dashboard(
     )
     return page(
         "Ihre Postfächer",
-        f"""<h1>Ihre Postfächer</h1><p class="muted">Angemeldet als {esc(email)}</p>{_error(error)}{table}
+        f"""<h1>Ihre Postfächer</h1><p class="muted">Angemeldet als {esc(email)}</p>{_error(error)}{table}{shared_table}
 <h2>Postfach hinzufügen</h2>
 <p class="muted">Verwenden Sie wenn möglich ein App-Passwort. Die Zugangsdaten werden vor dem Speichern getestet und verschlüsselt abgelegt.
 Es wird nie etwas gelöscht. Senden schaltet nur der Administrator frei.</p>

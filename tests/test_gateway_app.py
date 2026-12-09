@@ -559,3 +559,87 @@ def test_send_stays_off_until_an_admin_enables_it_and_everything_is_audited(env)
     events = [(r["action"], r["status"]) for r in env.store.recent_audit(uid, 20)]
     assert ("send", "ok") in events and ("send", "denied") in events and ("claude_connected", "ok") in events
     assert "kunde@kunde.de" not in str(env.store.recent_audit(uid, 20))
+
+
+# --- shared mailboxes through the whole stack -------------------------------------------
+@pytest.fixture
+def shared(env):
+    ids, keys = {}, {}
+    for n in ("anna", "ben", "cara", "dora"):
+        ids[n], keys[n] = new_user(env, f"{n}@micfil.com")
+    smtp = Endpoint("s", 465, "ssl", "u", "p")
+    env.store.add_mailbox(ids["anna"], MailboxSpec("info", "info@micfil.com", Endpoint("h", 993, "ssl", "u", "p"), smtp))
+    gid = env.store.create_group("buchhaltung")
+    env.store.add_member(gid, ids["cara"])
+    env.store.grant(ids["anna"], "info", {Permission.DRAFT, Permission.ORGANIZE}, [], user_id=ids["ben"])
+    env.store.grant(ids["anna"], "info", {Permission.DRAFT, Permission.ORGANIZE}, [], group_id=gid)
+    env.ids, env.keys, env.gid = ids, keys, gid
+    return env
+
+
+def tokens_for(env, c, names):
+    out = {}
+    for n in names:
+        c.cookies.clear()
+        out[n] = connect(c, env.keys[n])["access_token"]
+    return out
+
+
+def names_of(c, token):
+    return [m["name"] for m in call(c, token, "mail_accounts")[1]["mailboxes"]]
+
+
+def test_only_owner_grantees_and_group_members_reach_a_shared_mailbox(shared):
+    with client(shared) as c:
+        t = tokens_for(shared, c, ["anna", "ben", "cara", "dora"])
+        assert [names_of(c, t[n]) for n in ("anna", "ben", "cara", "dora")] == [["info"], ["info"], ["info"], []]
+        assert not call(c, t["ben"], "mail_folders", {"mailbox": "info"})[0]
+        assert not call(c, t["cara"], "mail_folders", {"mailbox": "info"})[0]
+        is_err, text = call(c, t["dora"], "mail_folders", {"mailbox": "info"})
+        assert is_err and "unknown mailbox" in text
+    assert any(r["mailbox"] == "info" for r in shared.store.recent_audit(shared.ids["ben"], 20))  # the grantee's own audit trail
+    assert not any(r["mailbox"] == "info" for r in shared.store.recent_audit(shared.ids["dora"], 20))
+
+
+def test_revoking_or_leaving_the_group_cuts_access_on_the_next_call_with_the_same_token(shared):
+    with client(shared) as c:
+        t = tokens_for(shared, c, ["ben", "cara"])
+        shared.store.revoke(shared.ids["anna"], "info", user_id=shared.ids["ben"])
+        shared.store.remove_member(shared.gid, shared.ids["cara"])
+        assert names_of(c, t["ben"]) == [] and names_of(c, t["cara"]) == []
+        assert call(c, t["ben"], "mail_folders", {"mailbox": "info"})[0]
+
+
+def test_a_grantee_can_send_only_with_a_send_grant_and_only_to_its_allowlist(shared):
+    args = {"mailbox": "info", "to": ["kunde@kunde.de"], "subject": "s", "body": "b"}
+    with client(shared) as c:
+        t = tokens_for(shared, c, ["ben", "cara"])
+        # the owner enabling send on her own mailbox changes nothing for the grantees
+        shared.store.set_mailbox_access(shared.ids["anna"], "info", {Permission.DRAFT, Permission.SEND}, ["*@kunde.de"])
+        is_err, text = call(c, t["ben"], "mail_send", args)
+        assert is_err and "not allowed" in text and shared.smtp.sent == []
+        shared.store.grant(shared.ids["anna"], "info", {Permission.DRAFT, Permission.SEND}, ["*@kunde.de"], user_id=shared.ids["ben"])
+        assert not call(c, t["ben"], "mail_send", args)[0] and len(shared.smtp.sent) == 1
+        assert call(c, t["ben"], "mail_send", {**args, "to": ["x@evil.test"]})[0]
+        assert call(c, t["cara"], "mail_send", args)[0] and len(shared.smtp.sent) == 1  # cara's group grant has no send
+    ben = [(r["action"], r["status"]) for r in shared.store.recent_audit(shared.ids["ben"], 30)]
+    assert ("send", "ok") in ben and ("send", "denied") in ben
+
+
+def test_dashboard_shows_what_is_shared_with_whom(shared):
+    with client(shared) as c:
+        login(c, shared.keys["anna"])
+        owner_page = c.get("/").text
+        c.cookies.clear()
+        login(c, shared.keys["ben"])
+        ben_page = c.get("/").text
+        c.cookies.clear()
+        login(c, shared.keys["dora"])
+        dora_page = c.get("/").text
+    assert "Freigegeben für" in owner_page and "ben@micfil.com" in owner_page and "group:buchhaltung" in owner_page
+    assert (
+        "Mit Ihnen geteilt" in ben_page
+        and "anna@micfil.com" in ben_page
+        and "Entfernen" not in ben_page.split("Mit Ihnen geteilt")[1].split("Postfach hinzufügen")[0]
+    )
+    assert "Mit Ihnen geteilt" not in dora_page and "info@micfil.com" not in dora_page

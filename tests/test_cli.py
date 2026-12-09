@@ -96,3 +96,59 @@ def test_host_is_required_and_serve_wires_the_gateway(adm, monkeypatch):
     monkeypatch.delenv("MAIL_MCP_HOST")
     with pytest.raises(SystemExit, match="MAIL_MCP_HOST"):
         adm("serve")
+
+
+def test_groups_and_shares_from_the_command_line(adm, capsys):
+    for email in ("anna@micfil.com", "ben@micfil.com", "cara@micfil.com"):
+        adm("user-add", email)
+    store = adm.store()
+    anna = store.user_by_email("anna@micfil.com").id
+    store.add_mailbox(
+        anna, MailboxSpec("info", "info@micfil.com", Endpoint("h", 993, "ssl", "u", "p"), Endpoint("s", 465, "ssl", "u", "p"))
+    )
+    adm("group-add", "buchhaltung")
+    adm("group-member-add", "buchhaltung", "ben@micfil.com")
+    adm("mailbox-grant", "anna@micfil.com", "info", "--group", "buchhaltung")
+    adm("mailbox-grant", "anna@micfil.com", "info", "--user", "cara@micfil.com", "--send", "--allow", "*@kunde.de")
+    store = adm.store()
+    assert "info" in store.accessible(store.user_by_email("ben@micfil.com").id)
+    cara = store.accessible(store.user_by_email("cara@micfil.com").id)["info"]
+    assert cara.allowed_recipients == ("*@kunde.de",)
+    capsys.readouterr()
+    adm("mailbox-grants")
+    adm("group-list")
+    adm("mailbox-list", "anna@micfil.com")
+    out = capsys.readouterr().out
+    assert "group:buchhaltung\tdraft only" in out and "cara@micfil.com\tsend to *@kunde.de" in out
+    assert "buchhaltung\tben@micfil.com" in out and "shared with" in out
+    adm("mailbox-grants", "anna@micfil.com")
+    adm("mailbox-revoke", "anna@micfil.com", "info", "--group", "buchhaltung")
+    adm("group-member-remove", "buchhaltung", "ben@micfil.com")
+    adm("group-delete", "buchhaltung")
+    store = adm.store()
+    assert store.accessible(store.user_by_email("ben@micfil.com").id) == {} and store.groups() == []
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (["mailbox-grant", "anna@micfil.com", "info"], "exactly one"),
+        (["mailbox-grant", "anna@micfil.com", "info", "--user", "ben@micfil.com", "--group", "g"], "exactly one"),
+        (["mailbox-grant", "anna@micfil.com", "info", "--group", "nope"], "no such group"),
+        (["mailbox-grant", "anna@micfil.com", "info", "--user", "ben@micfil.com", "--send"], "--allow"),
+        (["mailbox-grant", "anna@micfil.com", "zzz", "--user", "ben@micfil.com"], "no mailbox"),
+        (["mailbox-revoke", "anna@micfil.com", "info", "--user", "ben@micfil.com"], "no such grant"),
+        (["group-add", "Bad Name"], "group name"),
+        (["group-delete", "nope"], "no such group"),
+        (["group-member-add", "nope", "ben@micfil.com"], "no such group"),
+        (["group-member-remove", "g", "ben@micfil.com"], "not in"),
+    ],
+)
+def test_share_commands_refuse_bad_input(adm, argv, message):
+    for email in ("anna@micfil.com", "ben@micfil.com"):
+        adm("user-add", email)
+    store = adm.store()
+    store.add_mailbox(store.user_by_email("anna@micfil.com").id, MailboxSpec("info", "i@micfil.com", Endpoint("h", 993, "ssl", "u", "p")))
+    adm("group-add", "g")
+    with pytest.raises(SystemExit, match=message):
+        adm(*argv)
