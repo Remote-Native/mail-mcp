@@ -40,8 +40,9 @@ def test_list_create_and_unicode_folder(greenmail):
 def test_draft_roundtrip_with_non_ascii_search(greenmail):
     with imap(greenmail) as s:
         s.create_folder("Drafts")
-        msg, _ = build_message("alice@test.local", ["bob@test.local"], "Angebot für Müller", "Hallo Müller",
-                               keep_bcc=True, allow_no_recipient=True)
+        msg, _ = build_message(
+            "alice@test.local", ["bob@test.local"], "Angebot für Müller", "Hallo Müller", keep_bcc=True, allow_no_recipient=True
+        )
         s.append("Drafts", to_wire(msg), flags=["\\Draft", "\\Seen"])
         hits = s.search("Drafts", SearchCriteria(subject="Müller"))
         assert len(hits) == 1

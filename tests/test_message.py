@@ -57,8 +57,9 @@ def test_body_is_truncated():
 
 
 def test_build_basic():
-    msg, rcpt = build_message("me@example.com", ["a@example.com"], "Hi", "Body", cc=["c@example.com"],
-                              bcc=["b@example.com"], from_name="Me")
+    msg, rcpt = build_message(
+        "me@example.com", ["a@example.com"], "Hi", "Body", cc=["c@example.com"], bcc=["b@example.com"], from_name="Me"
+    )
     assert msg["Subject"] == "Hi" and msg["From"] == "Me <me@example.com>"
     assert msg["Message-ID"] and msg["Date"]
     assert "Bcc" not in msg
@@ -71,8 +72,9 @@ def test_build_draft_keeps_bcc_header():
 
 
 def test_build_html_and_reply_headers():
-    msg, _ = build_message("me@example.com", ["a@example.com"], "Re: Hi", "txt", html="<p>h</p>",
-                           in_reply_to="<x@e.com>", references="<w@e.com> <x@e.com>")
+    msg, _ = build_message(
+        "me@example.com", ["a@example.com"], "Re: Hi", "txt", html="<p>h</p>", in_reply_to="<x@e.com>", references="<w@e.com> <x@e.com>"
+    )
     assert msg.is_multipart() and msg["In-Reply-To"] == "<x@e.com>" and msg["References"] == "<w@e.com> <x@e.com>"
 
 

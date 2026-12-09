@@ -1,4 +1,5 @@
 """Parse incoming mail and build outgoing mail. Standard library only."""
+
 import re
 from dataclasses import dataclass, field
 from email import policy
@@ -121,10 +122,20 @@ def _check_address(value: str) -> str:
     return addr
 
 
-def build_message(from_addr: str, to: list[str], subject: str, body: str, cc: list[str] | None = None,
-                  bcc: list[str] | None = None, html: str | None = None, in_reply_to: str | None = None,
-                  references: str | None = None, from_name: str | None = None, keep_bcc: bool = False,
-                  allow_no_recipient: bool = False) -> tuple[EmailMessage, list[str]]:
+def build_message(
+    from_addr: str,
+    to: list[str],
+    subject: str,
+    body: str,
+    cc: list[str] | None = None,
+    bcc: list[str] | None = None,
+    html: str | None = None,
+    in_reply_to: str | None = None,
+    references: str | None = None,
+    from_name: str | None = None,
+    keep_bcc: bool = False,
+    allow_no_recipient: bool = False,
+) -> tuple[EmailMessage, list[str]]:
     """Return (message, envelope recipients). Bcc is only written into the header for drafts."""
     to_l = [_check_address(a) for a in to]
     cc_l = [_check_address(a) for a in (cc or [])]
@@ -157,3 +168,6 @@ def build_message(from_addr: str, to: list[str], subject: str, body: str, cc: li
 def to_wire(msg: EmailMessage) -> bytes:
     """Serialize with CRLF line endings, as IMAP APPEND and SMTP expect."""
     return msg.as_bytes(policy=policy.SMTP)
+
+
+check_address = _check_address

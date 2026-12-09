@@ -1,4 +1,6 @@
 """IMAP session built on imaplib. Connects only to the address netguard pinned."""
+
+import contextlib
 import imaplib
 import re
 import socket
@@ -16,8 +18,7 @@ from .netguard import BlockedHost, resolve_public
 imaplib.Commands.setdefault("MOVE", ("SELECTED",))
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 _FLAG = re.compile(r"^\\?[A-Za-z0-9$_]{1,40}$")
-_SPECIAL = {"\\Drafts": "drafts", "\\Sent": "sent", "\\Trash": "trash", "\\Junk": "junk",
-            "\\Archive": "archive", "\\All": "all"}
+_SPECIAL = {"\\Drafts": "drafts", "\\Sent": "sent", "\\Trash": "trash", "\\Junk": "junk", "\\Archive": "archive", "\\All": "all"}
 _LIST = re.compile(rb'^\((?P<flags>[^)]*)\) (?P<delim>"(?:[^"\\]|\\.)*"|NIL) (?P<name>.+)$')
 
 
@@ -82,8 +83,9 @@ def _uidset(uids: list[int]) -> str:
 
 
 class ImapSession:
-    def __init__(self, endpoint: Endpoint, allow_private: bool = False, any_port: bool = False,
-                 timeout: int = 30, resolver=socket.getaddrinfo):
+    def __init__(
+        self, endpoint: Endpoint, allow_private: bool = False, any_port: bool = False, timeout: int = 30, resolver=socket.getaddrinfo
+    ):
         self.ep = endpoint
         self._allow_private, self._any_port, self._timeout, self._resolver = allow_private, any_port, timeout, resolver
         self._conn: imaplib.IMAP4 | None = None
@@ -92,8 +94,7 @@ class ImapSession:
     # --- connection -------------------------------------------------
     def connect(self) -> "ImapSession":
         ep = self.ep
-        ip = resolve_public(ep.host, ep.port, resolver=self._resolver,
-                            allow_private=self._allow_private, any_port=self._any_port)
+        ip = resolve_public(ep.host, ep.port, resolver=self._resolver, allow_private=self._allow_private, any_port=self._any_port)
         ctx = ssl.create_default_context()
         use_ssl = ep.security == "ssl"
         base = imaplib.IMAP4_SSL if use_ssl else imaplib.IMAP4
@@ -104,8 +105,11 @@ class ImapSession:
                 return self.ssl_context.wrap_socket(sock, server_hostname=self.host) if use_ssl else sock
 
         try:
-            self._conn = (Pinned(ep.host, ep.port, ssl_context=ctx, timeout=self._timeout) if use_ssl
-                          else Pinned(ep.host, ep.port, timeout=self._timeout))
+            self._conn = (
+                Pinned(ep.host, ep.port, ssl_context=ctx, timeout=self._timeout)
+                if use_ssl
+                else Pinned(ep.host, ep.port, timeout=self._timeout)
+            )
             if ep.security == "starttls":
                 self._conn.starttls(ssl_context=ctx)
             self._conn.login(ep.username, ep.password)
@@ -122,10 +126,8 @@ class ImapSession:
     def close(self) -> None:
         conn, self._conn, self._selected = self._conn, None, None
         if conn is not None:
-            try:
+            with contextlib.suppress(Exception):  # best effort on shutdown
                 conn.logout()
-            except Exception:  # noqa: BLE001  best effort on shutdown
-                pass
 
     def __enter__(self):
         return self.connect()
@@ -200,7 +202,7 @@ class ImapSession:
         conn = self._c()
         if wide:
             key, val = wide[0]
-            conn.literal = val.encode("utf-8")
+            conn.literal = val.encode("utf-8")  # type: ignore[assignment]  # imaplib sends bytes here
             res = conn.uid("SEARCH", "CHARSET", "UTF-8", *(plain or []), key)
         else:
             res = conn.uid("SEARCH", *(plain or ["ALL"]))
@@ -221,14 +223,18 @@ class ImapSession:
             flags = re.search(rb"FLAGS \(([^)]*)\)", head)
             size = re.search(rb"RFC822\.SIZE (\d+)", head)
             hdr = BytesParser(policy=policy.default).parsebytes(body, headersonly=True)
-            out.append(Meta(
-                uid=int(uid[1]) if uid else 0,
-                flags=flags[1].decode().split() if flags else [],
-                size=int(size[1]) if size else 0,
-                subject=str(hdr.get("Subject", "") or ""), from_=str(hdr.get("From", "") or ""),
-                to=str(hdr.get("To", "") or ""), date=str(hdr.get("Date", "") or ""),
-                message_id=str(hdr.get("Message-ID", "") or ""),
-            ))
+            out.append(
+                Meta(
+                    uid=int(uid[1]) if uid else 0,
+                    flags=flags[1].decode().split() if flags else [],
+                    size=int(size[1]) if size else 0,
+                    subject=str(hdr.get("Subject", "") or ""),
+                    from_=str(hdr.get("From", "") or ""),
+                    to=str(hdr.get("To", "") or ""),
+                    date=str(hdr.get("Date", "") or ""),
+                    message_id=str(hdr.get("Message-ID", "") or ""),
+                )
+            )
         return sorted(out, key=lambda m: m.uid, reverse=True)
 
     def fetch_raw(self, folder: str, uid: int) -> bytes:
@@ -239,8 +245,7 @@ class ImapSession:
                 return item[1]
         raise MailError(f"message {uid} not found in {folder!r}")
 
-    def set_flags(self, folder: str, uids: list[int], add: list[str] | None = None,
-                  remove: list[str] | None = None) -> None:
+    def set_flags(self, folder: str, uids: list[int], add: list[str] | None = None, remove: list[str] | None = None) -> None:
         for f in (add or []) + (remove or []):
             if not _FLAG.match(f):
                 raise MailError(f"invalid flag {f!r}")

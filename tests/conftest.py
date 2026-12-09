@@ -26,12 +26,24 @@ def greenmail():
     name = "mailmcp-greenmail-test"
     subprocess.run(["docker", "rm", "-f", name], capture_output=True)
     run = subprocess.run(
-        ["docker", "run", "-d", "--rm", "--name", name,
-         "-p", f"127.0.0.1:{IMAP_PORT}:3143", "-p", f"127.0.0.1:{SMTP_PORT}:3025",
-         "-e", "GREENMAIL_OPTS=-Dgreenmail.setup.test.all -Dgreenmail.hostname=0.0.0.0 "
-               "-Dgreenmail.users=alice:pw@test.local,bob:pw@test.local",
-         "greenmail/standalone:2.1.3"],
-        capture_output=True, text=True,
+        [
+            "docker",
+            "run",
+            "-d",
+            "--rm",
+            "--name",
+            name,
+            "-p",
+            f"127.0.0.1:{IMAP_PORT}:3143",
+            "-p",
+            f"127.0.0.1:{SMTP_PORT}:3025",
+            "-e",
+            "GREENMAIL_OPTS=-Dgreenmail.setup.test.all -Dgreenmail.hostname=0.0.0.0 "
+            "-Dgreenmail.users=alice:pw@test.local,bob:pw@test.local",
+            "greenmail/standalone:2.1.3",
+        ],
+        capture_output=True,
+        text=True,
     )
     if run.returncode != 0:
         pytest.skip(f"cannot start greenmail: {run.stderr[:200]}")

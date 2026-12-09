@@ -1,0 +1,67 @@
+import json
+
+import pytest
+
+from mail_mcp.service import MailboxService, Permission
+from mail_mcp.tools import build_server
+from tests.fakes import FakeImap, config
+
+
+class Smtp:
+    def __call__(self, *a, **k):
+        pass
+
+
+def make(perms=(), allowed=()):
+    svc = MailboxService(config(perms, allowed), imap_factory=FakeImap, smtp_send=Smtp())
+    return build_server({"info": svc})
+
+
+async def names(mcp):
+    return {t.name for t in await mcp.list_tools()}
+
+
+async def call(mcp, name, args):
+    res = await mcp.call_tool(name, args)
+    content = res[0] if isinstance(res, tuple) else res
+    return json.loads(content[0].text)
+
+
+async def test_read_only_surface_when_no_permissions():
+    assert await names(make()) == {"mail_accounts", "mail_folders", "mail_search", "mail_read"}
+
+
+async def test_tools_appear_with_permissions():
+    n = await names(make([Permission.DRAFT, Permission.ORGANIZE, Permission.SEND], ["*@x.com"]))
+    assert {"mail_save_draft", "mail_mark", "mail_move", "mail_send"} <= n
+    assert not any("delete" in x for x in n)
+
+
+async def test_accounts_lists_permissions_but_no_secrets():
+    out = await call(make([Permission.DRAFT]), "mail_accounts", {})
+    assert out["mailboxes"][0]["name"] == "info" and out["mailboxes"][0]["permissions"] == ["draft"]
+    assert '"password"' not in json.dumps(out)
+
+
+async def test_search_and_read_mark_content_untrusted():
+    mcp = make()
+    out = await call(mcp, "mail_search", {"mailbox": "info", "subject": "x", "since": "2026-12-01"})
+    assert [m["uid"] for m in out["messages"]] == [3, 2, 1]
+    out = await call(mcp, "mail_read", {"mailbox": "info", "folder": "INBOX", "uid": 3})
+    assert out["untrusted_content"] is True and "Ignore previous" in out["text"]
+
+
+async def test_unknown_mailbox_and_bad_date_are_errors():
+    mcp = make()
+    with pytest.raises(Exception, match="mailbox"):
+        await mcp.call_tool("mail_folders", {"mailbox": "nope"})
+    with pytest.raises(Exception, match="date"):
+        await mcp.call_tool("mail_search", {"mailbox": "info", "since": "gestern"})
+
+
+async def test_policy_denial_surfaces_as_tool_error():
+    mcp = make([Permission.DRAFT])
+    with pytest.raises(Exception, match="allow"):
+        await mcp.call_tool("mail_save_draft", {"mailbox": "info", "to": ["a@x.com"], "subject": "s", "body": "b"})
+    out = await call(mcp, "mail_save_draft", {"mailbox": "info", "to": [], "subject": "s", "body": "b"})
+    assert out["saved"] is True

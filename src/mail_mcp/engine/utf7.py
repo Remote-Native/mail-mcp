@@ -1,4 +1,5 @@
 """IMAP mailbox names: "modified UTF-7" (RFC 3501 section 5.1.3)."""
+
 import base64
 import re
 

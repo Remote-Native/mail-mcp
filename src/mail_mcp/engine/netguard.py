@@ -4,6 +4,7 @@ Resolve the host, refuse anything that is not a public address, and return ONE
 address that the caller must connect to (pinned), so a second DNS answer cannot
 redirect the connection after the check (DNS rebinding).
 """
+
 import ipaddress
 import socket
 
@@ -22,8 +23,7 @@ def _public(ip_text: str) -> bool:
     return ip.is_global and not (ip.is_multicast or ip.is_reserved or ip.is_unspecified)
 
 
-def resolve_public(host: str, port: int, resolver=socket.getaddrinfo,
-                   allow_private: bool = False, any_port: bool = False) -> str:
+def resolve_public(host: str, port: int, resolver=socket.getaddrinfo, allow_private: bool = False, any_port: bool = False) -> str:
     if not any_port and port not in MAIL_PORTS:
         raise BlockedHost(f"port {port} is not a mail port ({sorted(MAIL_PORTS)})")
     try:
