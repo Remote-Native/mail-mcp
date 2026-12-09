@@ -10,7 +10,7 @@ import re
 import time
 from collections import defaultdict, deque
 from collections.abc import Iterator, Mapping
-from urllib.parse import parse_qs, quote
+from urllib.parse import parse_qs, quote, urlsplit
 
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.routes import build_metadata
@@ -218,8 +218,13 @@ def build_gateway(
     )
     login_limit = Limiter(10)
 
-    def html(body: str, status: int = 200) -> HTMLResponse:
-        return HTMLResponse(body, status, headers=_HEADERS)
+    def html(body: str, status: int = 200, form_target: str | None = None) -> HTMLResponse:
+        headers = _HEADERS
+        if form_target:  # the consent form is answered with a redirect to Claude, and browsers hold that redirect to form-action too
+            origin = urlsplit(form_target)
+            headers = {**_HEADERS, "Content-Security-Policy": _HEADERS["Content-Security-Policy"].replace(
+                "form-action 'self'", f"form-action 'self' {origin.scheme}://{origin.netloc}")}  # fmt: skip
+        return HTMLResponse(body, status, headers=headers)
 
     def redirect(path: str) -> RedirectResponse:
         return RedirectResponse(f"{base}{path}", 303, headers=_HEADERS)
@@ -368,7 +373,7 @@ def build_gateway(
         if request.method == "GET":
             if sess is None:
                 return redirect(f"/login?next={quote(f'/consent?request={req_id}', safe='')}")
-            return html(pages.consent(base, sess[1].email, sess[2], req_id, pending["client_name"]))
+            return html(pages.consent(base, sess[1].email, sess[2], req_id, pending["client_name"]), form_target=pending["redirect_uri"])
         if not csrf_ok(sess, f):
             return PlainTextResponse("forbidden", 403)
         target = provider.approve(req_id, sess[1].id) if f.get("decision") == "allow" else provider.deny(req_id)
