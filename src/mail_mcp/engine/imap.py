@@ -63,6 +63,17 @@ class SearchCriteria:
     limit: int = 50
 
 
+@dataclass
+class NewMail:
+    """Result of asking for mail newer than a cursor. last_uid is the next cursor; reset means the cursor was void."""
+
+    uidvalidity: int
+    last_uid: int
+    uids: list[int]
+    more: bool
+    reset: bool
+
+
 def _quote(name: str) -> str:
     wire = utf7.encode(name)
     return '"' + wire.replace("\\", "\\\\").replace('"', '\\"') + '"'
@@ -211,6 +222,32 @@ class ImapSession:
         data = self._ok(res, "search")
         uids = sorted((int(x) for x in (data[0] or b"").split()), reverse=True)
         return uids[: max(1, min(c.limit, 500))]
+
+    def _untagged_int(self, code: str) -> int | None:
+        first = self._c().response(code)[1][0]
+        return int(first) if first else None
+
+    def new_since(self, folder: str, since_uid: int | None, uidvalidity: int | None = None, limit: int = 50) -> NewMail:
+        """Mail with a uid above since_uid, oldest first, at most limit. Without a cursor, or when the folder's UIDVALIDITY no
+        longer matches the caller's, nothing is listed and last_uid is the baseline to start from."""
+        self._selected = None  # select again so the UIDVALIDITY/UIDNEXT of this very call are the ones we read
+        self._select(folder, True)
+        conn = self._c()
+        validity = self._untagged_int("UIDVALIDITY") or 0
+        nxt = self._untagged_int("UIDNEXT")
+        if nxt is None:
+            top = max((int(x) for x in (self._ok(conn.uid("SEARCH", "ALL"), "search")[0] or b"").split()), default=0)
+        else:
+            top = nxt - 1
+        reset = since_uid is not None and uidvalidity is not None and uidvalidity != validity
+        if since_uid is None or reset:
+            return NewMail(validity, top, [], False, reset)
+        data = self._ok(conn.uid("SEARCH", "UID", f"{since_uid + 1}:*"), "search")
+        newer = sorted(u for u in (int(x) for x in (data[0] or b"").split()) if u > since_uid)  # "n:*" always includes the highest uid
+        cap = max(1, min(limit, 200))
+        page = newer[:cap]
+        more = len(newer) > cap
+        return NewMail(validity, page[-1] if more else top, page, more, False)
 
     def fetch_metadata(self, folder: str, uids: list[int]) -> list[Meta]:
         self._select(folder, True)

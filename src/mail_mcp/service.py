@@ -110,6 +110,16 @@ class MailboxService:
         self._log("search", "ok")
         return out
 
+    def new_since(self, folder: str = "INBOX", since_uid: int | None = None, uidvalidity: int | None = None, limit: int = 50) -> dict:
+        """Headers of mail newer than a cursor (since_uid plus the folder's uidvalidity). The caller keeps the returned
+        last_uid and uidvalidity for the next call, so a scheduled task sees every mail once."""
+        with self._session() as s:
+            r = s.new_since(folder, since_uid, uidvalidity, limit)
+            metas = s.fetch_metadata(folder, r.uids) if r.uids else []
+        self._log("new_since", "ok")
+        messages = sorted(metas, key=lambda m: m.uid)
+        return {"uidvalidity": r.uidvalidity, "last_uid": r.last_uid, "messages": messages, "more": r.more, "reset": r.reset}
+
     def read(self, folder: str, uid: int, max_body_chars: int = 20000) -> ParsedMessage:
         with self._session() as s:
             raw = s.fetch_raw(folder, uid)

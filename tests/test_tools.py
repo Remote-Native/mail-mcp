@@ -28,7 +28,7 @@ async def call(mcp, name, args):
 
 
 async def test_read_only_surface_when_no_permissions():
-    assert await names(make()) == {"mail_accounts", "mail_folders", "mail_search", "mail_read"}
+    assert await names(make()) == {"mail_accounts", "mail_folders", "mail_search", "mail_read", "mail_new_since"}
 
 
 async def test_tools_appear_with_permissions():
@@ -92,3 +92,17 @@ async def test_services_can_be_a_live_mapping():
     assert (await call(mcp, "mail_accounts", {}))["mailboxes"] == []
     live.data["info"] = MailboxService(config([Permission.DRAFT]), imap_factory=FakeImap, smtp_send=Smtp())
     assert (await call(mcp, "mail_accounts", {}))["mailboxes"][0]["name"] == "info"
+
+
+async def test_new_since_gives_a_cursor_and_only_newer_mail():
+    mcp = make()
+    first = await call(mcp, "mail_new_since", {"mailbox": "info"})  # no cursor yet: baseline only, no flood of old mail
+    assert first == {"uidvalidity": 7, "last_uid": 3, "messages": [], "more": False, "reset": False}
+    out = await call(mcp, "mail_new_since", {"mailbox": "info", "since_uid": 1, "uidvalidity": 7})
+    assert [m["uid"] for m in out["messages"]] == [2, 3] and out["last_uid"] == 3 and out["more"] is False
+    assert "html" not in json.dumps(out) and out["untrusted_content"] is True
+
+
+async def test_new_since_with_a_changed_uidvalidity_asks_to_start_over():
+    out = await call(make(), "mail_new_since", {"mailbox": "info", "since_uid": 1, "uidvalidity": 99})
+    assert out["reset"] is True and out["messages"] == [] and out["uidvalidity"] == 7 and out["last_uid"] == 3
