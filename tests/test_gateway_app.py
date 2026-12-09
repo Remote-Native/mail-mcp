@@ -708,3 +708,29 @@ def test_the_server_introduces_itself_as_mail_mcp(env):
         init = {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}
         info = rpc(c, t["access_token"], "initialize", init).json()["result"]["serverInfo"]
         assert info["name"] == "Mail MCP"
+
+
+def test_consent_page_lets_the_browser_follow_the_redirect_back_to_claude(env):
+    """Chrome applies form-action to the redirect that follows a form post. With 'self' only, the click on Erlauben is
+    blocked after the server has already used up the request, and the next click finds it gone."""
+    _, key = new_user(env)
+    with client(env) as c:
+        login(c, key)
+        cid = register(c).json()["client_id"]
+        consent = start(c, cid, pkce()[1])
+        csp = c.get(f"{consent.path}?{consent.query}").headers["content-security-policy"]
+        assert "form-action 'self' https://claude.ai;" in csp
+        assert "default-src 'none'" in csp and "frame-ancestors 'none'" in csp
+        assert "claude.ai" not in c.get("/").headers["content-security-policy"]  # every other page stays 'self' only
+
+
+def test_consent_csp_allows_exactly_the_redirect_origin_of_this_request(env):
+    _, key = new_user(env)
+    with client(env) as c:
+        login(c, key)
+        cid = register(c, redirect="http://localhost:6274/callback").json()["client_id"]
+        r = c.get("/authorize", params={"response_type": "code", "client_id": cid, "redirect_uri": "http://localhost:6274/callback",
+                                        "code_challenge": pkce()[1], "code_challenge_method": "S256", "state": "s", "scope": "mail"})  # fmt: skip
+        consent = urlparse(r.headers["location"])
+        csp = c.get(f"{consent.path}?{consent.query}").headers["content-security-policy"]
+        assert "form-action 'self' http://localhost:6274;" in csp and "claude.ai" not in csp
