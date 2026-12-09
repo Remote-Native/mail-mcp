@@ -104,3 +104,13 @@ def test_non_ascii_headers_are_rfc2047_encoded_on_the_wire():
     assert head.isascii(), head
     assert b"=?utf-8?" in head.lower()
     assert parse_message(wire).subject == "Angebot für Müller"
+
+
+def test_unknown_charset_is_decoded_leniently_instead_of_failing():
+    raw = b"From: a@b.de\r\nTo: c@d.de\r\nSubject: hi\r\nContent-Type: text/plain; charset=unknown-8bit\r\nContent-Transfer-Encoding: 8bit\r\n\r\nHallo \xc3\xbc\r\n"
+    assert "Hallo" in parse_message(raw).text
+
+
+def test_to_list_keeps_a_comma_inside_a_quoted_display_name_together():
+    raw = b'From: a@b.de\r\nTo: "Doe, John" <j@d.de>, k@l.de, M\xc3\xbcller <m@x.de>\r\nSubject: x\r\n\r\nhi'
+    assert parse_message(raw).to == ['"Doe, John" <j@d.de>', "k@l.de", "Müller <m@x.de>"]

@@ -50,9 +50,10 @@ def send_message(
     any_port: bool = False,
     timeout: int = 30,
     resolver=socket.getaddrinfo,
-) -> None:
+) -> list[str]:
+    """Returns the recipients the server refused when it accepted at least one (all refused raises)."""
     with _session(ep, allow_private, any_port, timeout, resolver) as smtp:
-        smtp.send_message(msg, from_addr=str(msg["From"]), to_addrs=recipients)
+        return list(smtp.send_message(msg, from_addr=str(msg["From"]), to_addrs=recipients))
 
 
 def check_login(ep: Endpoint, allow_private: bool = False, any_port: bool = False, timeout: int = 30, resolver=socket.getaddrinfo) -> None:
