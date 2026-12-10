@@ -38,6 +38,7 @@ class MailboxConfig:
 
 
 DEFAULT_DRAFTS_FOLDER = "Drafts"
+DEFAULT_SENT_FOLDER = "Sent"
 
 _TRASH_NAMES = {
     "trash",
@@ -196,9 +197,8 @@ class MailboxService:
         self._log("send", "ok")
         try:  # keep a copy; failing to do so must not turn a delivered mail into an error
             with self._session() as s:
-                folder = self._folder_of(s, "sent", self.cfg.sent_folder)
-                if folder:
-                    s.append(folder, to_wire(msg), flags=["\\Seen"])
+                folder = self._folder_of(s, "sent", self.cfg.sent_folder) or DEFAULT_SENT_FOLDER
+                s.append(folder, to_wire(msg), flags=["\\Seen"])
         except Exception:  # noqa: BLE001 - the mail is already out; any failure here (timeout, abort, blocked host) is only logged
             self._log("save_sent_copy", "error")
         return {"sent": True, "recipients": len(rcpt) - len(refused), **({"refused": refused} if refused else {})}

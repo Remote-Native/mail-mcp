@@ -128,6 +128,12 @@ def test_send_ok_envelope_has_bcc_header_does_not_and_copy_saved():
     assert FakeImap.log[-1][0] == "append" and FakeImap.log[-1][1] == "Gesendet"
 
 
+def test_sent_copy_goes_to_Sent_when_the_server_marks_no_sent_folder(monkeypatch):
+    monkeypatch.setattr(FakeImap, "folders", [Folder("INBOX", (), None), Folder("Sent", ("\\HasNoChildren",), None)])
+    svc(config(ALL, allowed=["*@x.com"])).send(["a@x.com"], "Hi", "Body")
+    assert FakeImap.log[-1][0] == "append" and FakeImap.log[-1][1] == "Sent"
+
+
 def test_audit_records_ok_and_denied_without_content():
     ev = []
     s = svc(config([Permission.DRAFT]), ev)
