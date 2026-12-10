@@ -7,6 +7,7 @@ from email.headerregistry import Address
 from email.message import EmailMessage
 from email.parser import BytesParser
 from email.utils import formatdate, getaddresses, make_msgid
+from html import escape as esc
 from html.parser import HTMLParser
 
 
@@ -117,6 +118,20 @@ def parse_message(raw: bytes, max_body_chars: int = 100_000) -> ParsedMessage:
     if len(p.html) > max_body_chars:
         p.html, p.truncated = p.html[:max_body_chars], True
     return p
+
+
+def quote_original(p: ParsedMessage, html: bool = False) -> str:
+    """The history under a reply: a header block (From, Date, To, Subject) and the original text, quoted."""
+    head = [("From", p.from_), ("Date", p.date), ("To", ", ".join(p.to)), ("Subject", p.subject)]
+    if p.cc:
+        head.insert(3, ("Cc", ", ".join(p.cc)))
+    head = [(k, " ".join(v.split())) for k, v in head if v]
+    text = p.text.replace("\r\n", "\n").strip()
+    if html:
+        lines = "".join(f"<b>{esc(k)}:</b> {esc(v)}<br>" for k, v in head)
+        return f'<br><blockquote style="margin:0 0 0 .8em;padding-left:.8em;border-left:2px solid #ccc">{lines}<br>{esc(text).replace(chr(10), "<br>")}</blockquote>'
+    quoted = "\n".join(("> " + line).rstrip() for line in text.split("\n"))
+    return "\n".join(f"{k}: {v}" for k, v in head) + "\n\n" + quoted + "\n"
 
 
 _CTRL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from .engine.imap import Endpoint, ImapSession, SearchCriteria
-from .engine.message import MailError, ParsedMessage, build_message, check_address, parse_message, to_wire
+from .engine.message import MailError, ParsedMessage, build_message, check_address, parse_message, quote_original, to_wire
 from .engine.smtp import send_message
 
 
@@ -129,25 +129,33 @@ class MailboxService:
         return parse_message(raw, max_body_chars=max_body_chars)
 
     # --- draft ------------------------------------------------------
-    def save_draft(self, to, subject, body, cc=None, bcc=None, html=None, in_reply_to=None, references=None):
+    def save_draft(
+        self, to, subject, body, cc=None, bcc=None, html=None, in_reply_to=None, references=None, reply_to_uid=None, reply_to_folder="INBOX"
+    ):
         self._need(Permission.DRAFT, "save_draft")
         # A draft is never sent, so any valid address may appear in it. The allowlist guards sending only.
         to, cc, bcc = ([check_address(a) for a in x or []] for x in (to, cc, bcc))
-        msg, _ = build_message(
-            self.cfg.address,
-            to,
-            subject,
-            body,
-            cc=cc,
-            bcc=bcc,
-            html=html,
-            in_reply_to=in_reply_to,
-            references=references,
-            from_name=self.cfg.from_name,
-            keep_bcc=True,
-            allow_no_recipient=True,
-        )
         with self._session() as s:
+            if reply_to_uid is not None:  # a reply: thread to the original and keep its text below the answer
+                orig = parse_message(s.fetch_raw(reply_to_folder, reply_to_uid))
+                in_reply_to = orig.message_id or in_reply_to
+                references = " ".join(f"{orig.references} {orig.message_id}".split()) or references
+                body = f"{body.rstrip()}\n\n{quote_original(orig)}"
+                html = html and html + quote_original(orig, html=True)
+            msg, _ = build_message(
+                self.cfg.address,
+                to,
+                subject,
+                body,
+                cc=cc,
+                bcc=bcc,
+                html=html,
+                in_reply_to=in_reply_to,
+                references=references,
+                from_name=self.cfg.from_name,
+                keep_bcc=True,
+                allow_no_recipient=True,
+            )
             # Many servers (Cyrus on planet-ocean.email among them) mark no folder \\Drafts, so the default is "Drafts".
             folder = self._folder_of(s, "drafts", self.cfg.drafts_folder) or DEFAULT_DRAFTS_FOLDER
             s.append(folder, to_wire(msg), flags=["\\Draft", "\\Seen"])

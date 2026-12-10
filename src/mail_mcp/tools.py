@@ -149,9 +149,18 @@ def build_server(
             html: str | None = None,
             in_reply_to: str | None = None,
             references: str | None = None,
+            reply_to_uid: int | None = None,
+            reply_to_folder: str = "INBOX",
         ) -> str:
-            """Save an unsent draft. Recipients, if any, must be on the mailbox's allowlist."""
-            return out(await asyncio.to_thread(lambda: svc(mailbox).save_draft(to, subject, body, cc, bcc, html, in_reply_to, references)))
+            """Save an unsent draft. To answer a mail, pass reply_to_uid (and reply_to_folder if it is not in INBOX): the
+            draft is then threaded to that mail and the original text is quoted below your body, so do not quote it yourself."""
+            return out(
+                await asyncio.to_thread(
+                    lambda: svc(mailbox).save_draft(
+                        to, subject, body, cc, bcc, html, in_reply_to, references, reply_to_uid, reply_to_folder
+                    )
+                )
+            )
 
     if Permission.ORGANIZE in perms:
 
