@@ -1,7 +1,7 @@
 import pytest
 
 from mail_mcp.engine.imap import Folder
-from mail_mcp.engine.message import MailError
+from mail_mcp.engine.message import MailError, parse_message
 from mail_mcp.service import MailboxService, Permission, PolicyError, match_recipient
 from tests.fakes import ALL, FakeImap, config
 
@@ -92,6 +92,48 @@ def test_a_configured_or_flagged_drafts_folder_wins_over_the_default(monkeypatch
     )
     assert svc(config([Permission.DRAFT])).save_draft([], "s", "b")["folder"] == "Entwürfe"
     assert svc(config([Permission.DRAFT], drafts_folder="Mein Entwurf")).save_draft([], "s", "b")["folder"] == "Mein Entwurf"
+
+
+ORIGINAL = (
+    b"From: =?utf-8?Q?=C3=98ystein?= <o@cila.no>\r\nTo: ap@micfil.com\r\nSubject: engine oil filter\r\n"
+    b"Date: Thu, 10 Dec 2026 11:15:32 +0100\r\nMessage-ID: <orig@cila.no>\r\nReferences: <first@cila.no>\r\n"
+    b"Content-Type: text/plain; charset=utf-8\r\n\r\nPlease quote us <b>\r\nfor the CSM.\r\n"
+)
+
+
+def test_reply_draft_threads_to_the_original_and_quotes_it(monkeypatch):
+    monkeypatch.setattr(FakeImap, "fetch_raw", lambda self, folder, uid: ORIGINAL)
+    s = svc(config([Permission.DRAFT]))
+    s.save_draft(["o@cila.no"], "Re: engine oil filter", "Hi, see offer.", reply_to_uid=7, reply_to_folder="INBOX")
+    p = parse_message(FakeImap.log[-1][2])
+    assert p.in_reply_to == "<orig@cila.no>" and p.references == "<first@cila.no> <orig@cila.no>"
+    assert p.text.startswith("Hi, see offer.")
+    quoted = p.text.split("Hi, see offer.", 1)[1]
+    assert "From: Øystein <o@cila.no>" in quoted and "Subject: engine oil filter" in quoted and "Date: Thu, 10 Dec 2026" in quoted
+    assert "> Please quote us <b>" in quoted and "> for the CSM." in quoted
+
+
+def test_reply_draft_adds_an_escaped_quote_to_the_html_part(monkeypatch):
+    monkeypatch.setattr(FakeImap, "fetch_raw", lambda self, folder, uid: ORIGINAL)
+    svc(config([Permission.DRAFT])).save_draft(["o@cila.no"], "Re: x", "Hi", html="<p>Hi</p>", reply_to_uid=7)
+    html = parse_message(FakeImap.log[-1][2]).html
+    assert (
+        html.startswith("<p>Hi</p>")
+        and "<blockquote" in html
+        and "Please quote us &lt;b&gt;<br>for the CSM." in html
+        and "Please quote us <b>" not in html
+    )
+
+
+def test_reply_to_a_message_that_cannot_be_read_fails_instead_of_saving_a_draft_without_history(monkeypatch):
+    def gone(self, folder, uid):
+        raise MailError("fetch failed")
+
+    monkeypatch.setattr(FakeImap, "fetch_raw", gone)
+    n = len(FakeImap.log)
+    with pytest.raises(MailError):
+        svc(config([Permission.DRAFT])).save_draft(["o@cila.no"], "Re: x", "Hi", reply_to_uid=7)
+    assert len(FakeImap.log) == n
 
 
 def test_organize_needs_permission_and_never_allows_delete_flag():
