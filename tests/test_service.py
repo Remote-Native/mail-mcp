@@ -1,5 +1,6 @@
 import pytest
 
+from mail_mcp.engine.imap import Folder
 from mail_mcp.engine.message import MailError
 from mail_mcp.service import MailboxService, Permission, PolicyError, match_recipient
 from tests.fakes import ALL, FakeImap, config
@@ -78,10 +79,19 @@ def test_draft_with_allowed_recipient_keeps_bcc_and_uses_configured_folder():
     assert folder == "Mein Entwurf" and b"Bcc: b@x.com" in raw
 
 
-def test_draft_without_any_drafts_folder_is_a_clear_error(monkeypatch):
-    monkeypatch.setattr(FakeImap, "folders", FakeImap.folders[:1])
-    with pytest.raises(MailError, match="drafts"):
-        svc(config([Permission.DRAFT])).save_draft([], "s", "b")
+def test_draft_goes_to_Drafts_when_the_server_marks_no_drafts_folder(monkeypatch):
+    """Cyrus on planet-ocean.email lists a plain 'Drafts' folder without the \\Drafts special-use flag."""
+    monkeypatch.setattr(FakeImap, "folders", [Folder("INBOX", (), None), Folder("Drafts", ("\\HasNoChildren",), None)])
+    result = svc(config([Permission.DRAFT])).save_draft([], "s", "b")
+    assert result == {"saved": True, "folder": "Drafts"} and FakeImap.log[-1][1] == "Drafts"
+
+
+def test_a_configured_or_flagged_drafts_folder_wins_over_the_default(monkeypatch):
+    monkeypatch.setattr(
+        FakeImap, "folders", [Folder("INBOX", (), None), Folder("Drafts", (), None), Folder("Entwürfe", ("\\Drafts",), "drafts")]
+    )
+    assert svc(config([Permission.DRAFT])).save_draft([], "s", "b")["folder"] == "Entwürfe"
+    assert svc(config([Permission.DRAFT], drafts_folder="Mein Entwurf")).save_draft([], "s", "b")["folder"] == "Mein Entwurf"
 
 
 def test_organize_needs_permission_and_never_allows_delete_flag():

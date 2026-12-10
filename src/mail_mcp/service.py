@@ -37,6 +37,8 @@ class MailboxConfig:
     sent_folder: str | None = None
 
 
+DEFAULT_DRAFTS_FOLDER = "Drafts"
+
 _TRASH_NAMES = {
     "trash",
     "papierkorb",
@@ -146,9 +148,8 @@ class MailboxService:
             allow_no_recipient=True,
         )
         with self._session() as s:
-            folder = self._folder_of(s, "drafts", self.cfg.drafts_folder)
-            if folder is None:
-                raise MailError("no drafts folder found on this server; ask an admin to set drafts_folder")
+            # Many servers (Cyrus on planet-ocean.email among them) mark no folder \\Drafts, so the default is "Drafts".
+            folder = self._folder_of(s, "drafts", self.cfg.drafts_folder) or DEFAULT_DRAFTS_FOLDER
             s.append(folder, to_wire(msg), flags=["\\Draft", "\\Seen"])
         self._log("save_draft", "ok")
         return {"saved": True, "folder": folder}
