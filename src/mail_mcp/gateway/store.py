@@ -58,8 +58,13 @@ CREATE TABLE IF NOT EXISTS oauth_tokens(
   data TEXT NOT NULL, expires REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS audit(
   id INTEGER PRIMARY KEY, ts REAL NOT NULL, user_id INTEGER NOT NULL, mailbox TEXT, action TEXT NOT NULL,
-  status TEXT NOT NULL, reason TEXT);
+  status TEXT NOT NULL, reason TEXT, owner_id INTEGER, box TEXT, detail TEXT);
+CREATE INDEX IF NOT EXISTS audit_box ON audit(owner_id, box, id);
 """
+
+# Columns added after the first release; an existing database gets them on start.
+_AUDIT_COLUMNS = {"owner_id": "INTEGER", "box": "TEXT", "detail": "TEXT"}
+_READ_ACTIONS = ("folders", "search", "new_since", "read")
 
 
 class StoreError(Exception):
@@ -95,6 +100,10 @@ class Store:
         self._db = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA foreign_keys = ON")
+        have = {r["name"] for r in self._db.execute("PRAGMA table_info(audit)")}
+        for col, kind in _AUDIT_COLUMNS.items():
+            if col not in have and have:
+                self._db.execute(f"ALTER TABLE audit ADD COLUMN {col} {kind}")
         self._db.executescript(_SCHEMA)
 
     def _q(self, sql: str, args=()):
@@ -231,6 +240,7 @@ class Store:
             allowed_recipients=tuple(json.loads(r["allowed_recipients"])),
             drafts_folder=r["drafts_folder"],
             sent_folder=r["sent_folder"],
+            owner=(owner_id, r["name"]),
         )
 
     def mailboxes(self, user_id: int) -> dict[str, MailboxConfig]:
@@ -396,10 +406,36 @@ class Store:
 
     # --- audit ----------------------------------------------------------------
     def audit(self, user_id: int, event: dict) -> None:
+        owner = event.get("owner") or (None, None)
+        detail = json.dumps(event["detail"], ensure_ascii=False) if event.get("detail") else None
         self._x(
-            "INSERT INTO audit(ts, user_id, mailbox, action, status, reason) VALUES(?,?,?,?,?,?)",
-            (self._now(), user_id, event.get("mailbox"), event["action"], event["status"], event.get("reason", "")),
+            "INSERT INTO audit(ts, user_id, mailbox, action, status, reason, owner_id, box, detail) VALUES(?,?,?,?,?,?,?,?,?)",
+            (self._now(), user_id, event.get("mailbox"), event["action"], event["status"], event.get("reason", ""), *owner, detail),
         )
+
+    def mailbox_history(
+        self,
+        owner_id: int,
+        box: str,
+        limit: int = 50,
+        actions: list[str] | None = None,
+        include_reads: bool = False,
+        before_id: int | None = None,
+    ) -> list[dict]:
+        """What was done in one mailbox, by everyone who has access to it, newest first. Reads are left out unless asked for."""
+        sql = "SELECT a.id, a.ts, u.email AS user, a.action, a.status, a.reason, a.detail FROM audit a JOIN users u ON u.id = a.user_id"
+        where, args = ["a.owner_id = ?", "a.box = ?"], [owner_id, box]
+        if actions:
+            where.append(f"a.action IN ({','.join('?' * len(actions))})")
+            args += actions
+        elif not include_reads:
+            where.append(f"a.action NOT IN ({','.join('?' * len(_READ_ACTIONS))})")
+            args += _READ_ACTIONS
+        if before_id is not None:
+            where.append("a.id < ?")
+            args.append(before_id)
+        rows = self._q(f"{sql} WHERE {' AND '.join(where)} ORDER BY a.id DESC LIMIT ?", (*args, limit))
+        return [{**dict(r), "detail": json.loads(r["detail"]) if r["detail"] else None} for r in rows]
 
     def recent_audit(self, user_id: int, limit: int = 20) -> list[dict]:
         rows = self._q("SELECT * FROM audit WHERE user_id = ? ORDER BY id DESC LIMIT ?", (user_id, limit))
