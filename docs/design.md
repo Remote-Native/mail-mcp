@@ -75,6 +75,11 @@ A mailbox belongs to the person who entered it, and only that person knows its p
 - The SDK's `/revoke` endpoint requires a `client_secret` field even from public clients. Disconnecting from the start page is the supported path.
 - Discovery with a path prefix (`/mail`) needs two extra Traefik routes for `/.well-known/...` that are not stripped.
 
+## History and editing drafts
+
+- `mail_history` answers "what did we do in this mailbox": drafts saved or changed, mail moved or marked, mail sent, by whom, newest first. It is the gateway audit log, now keyed to the mailbox owner and name, so a shared mailbox has one history for everyone who can reach it. Each entry names folder, uids and the **subject** (cut at 80 characters), never bodies or addresses. Reads and searches are left out unless asked for. Only actions taken through this server are logged, not changes made in a mail program.
+- `mail_update_draft` changes a draft without a duplicate. IMAP cannot edit in place, so the new version is saved first and the old one is moved to the folder `Replaced drafts` (created on demand). This keeps the rule that the server never deletes: the user empties that folder in the mail program. Only messages flagged `\Draft` can be changed, and not drafts with attachments, which a rebuilt message would lose.
+
 ## Noticing new mail (pull model)
 
 The server does not watch mailboxes and an MCP server cannot wake Claude. A scheduled Claude task polls instead, with `mail_new_since`:

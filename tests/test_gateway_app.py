@@ -626,6 +626,19 @@ def test_a_grantee_can_send_only_with_a_send_grant_and_only_to_its_allowlist(sha
     assert ("send", "ok") in ben and ("send", "denied") in ben
 
 
+def test_history_of_a_shared_mailbox_shows_what_everyone_with_access_did(shared):
+    draft = {"mailbox": "info", "to": ["x@y.test"], "subject": "Angebot", "body": "geheim"}
+    with client(shared) as c:
+        t = tokens_for(shared, c, ["anna", "ben", "dora"])
+        assert not call(c, t["ben"], "mail_save_draft", draft)[0]
+        assert not call(c, t["anna"], "mail_move", {"mailbox": "info", "folder": "INBOX", "uids": [3], "dest": "Archiv"})[0]
+        events = call(c, t["anna"], "mail_history", {"mailbox": "info"})[1]["events"]
+        assert [(e["user"], e["action"]) for e in events] == [("anna@micfil.com", "move"), ("ben@micfil.com", "save_draft")]
+        assert events[1]["detail"]["subject"] == "Angebot" and "geheim" not in str(events) and "x@y.test" not in str(events)
+        assert call(c, t["ben"], "mail_history", {"mailbox": "info"})[1]["events"] == events  # same history for every grantee
+        assert "unknown mailbox" in call(c, t["dora"], "mail_history", {"mailbox": "info"})[1]
+
+
 def test_dashboard_shows_what_is_shared_with_whom(shared):
     with client(shared) as c:
         login(c, shared.keys["anna"])

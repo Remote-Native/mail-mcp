@@ -28,12 +28,12 @@ async def call(mcp, name, args):
 
 
 async def test_read_only_surface_when_no_permissions():
-    assert await names(make()) == {"mail_accounts", "mail_folders", "mail_search", "mail_read", "mail_new_since"}
+    assert await names(make()) == {"mail_accounts", "mail_folders", "mail_search", "mail_read", "mail_new_since", "mail_history"}
 
 
 async def test_tools_appear_with_permissions():
     n = await names(make([Permission.DRAFT, Permission.ORGANIZE, Permission.SEND], ["*@x.com"]))
-    assert {"mail_save_draft", "mail_mark", "mail_move", "mail_send"} <= n
+    assert {"mail_save_draft", "mail_update_draft", "mail_mark", "mail_move", "mail_send"} <= n
     assert not any("delete" in x for x in n)
 
 
@@ -106,3 +106,22 @@ async def test_new_since_gives_a_cursor_and_only_newer_mail():
 async def test_new_since_with_a_changed_uidvalidity_asks_to_start_over():
     out = await call(make(), "mail_new_since", {"mailbox": "info", "since_uid": 1, "uidvalidity": 99})
     assert out["reset"] is True and out["messages"] == [] and out["uidvalidity"] == 7 and out["last_uid"] == 3
+
+
+async def test_history_tool_returns_what_the_service_reports_and_marks_it_as_log():
+    seen = {}
+
+    def history(**kw):
+        seen.update(kw)
+        return [{"id": 9, "ts": 1.0, "user": "a@micfil.com", "action": "move", "status": "ok", "detail": {"dest": "Archiv"}}]
+
+    svc = MailboxService(config(), imap_factory=FakeImap, smtp_send=Smtp(), history=history)
+    out = await call(build_server({"info": svc}), "mail_history", {"mailbox": "info", "limit": 5, "actions": ["move"]})
+    assert out["events"][0]["detail"]["dest"] == "Archiv" and seen["limit"] == 5 and seen["actions"] == ["move"]
+
+
+async def test_history_tool_caps_the_limit():
+    seen = {}
+    svc = MailboxService(config(), imap_factory=FakeImap, smtp_send=Smtp(), history=lambda **kw: seen.update(kw) or [])
+    await call(build_server({"info": svc}), "mail_history", {"mailbox": "info", "limit": 100000})
+    assert seen["limit"] == 200

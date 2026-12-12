@@ -1,7 +1,7 @@
 import pytest
 
-from mail_mcp.engine.imap import Folder
-from mail_mcp.engine.message import MailError, parse_message
+from mail_mcp.engine.imap import Folder, Meta
+from mail_mcp.engine.message import MailError, build_message, parse_message, to_wire
 from mail_mcp.service import MailboxService, Permission, PolicyError, match_recipient
 from tests.fakes import ALL, FakeImap, config
 
@@ -177,7 +177,7 @@ def test_audit_records_ok_and_denied_without_content():
     with pytest.raises(PolicyError):
         s.send(["a@x.com"], "s", "b")
     assert [(e["action"], e["status"]) for e in ev] == [("save_draft", "ok"), ("send", "denied")]
-    assert all("geheim" not in str(e) for e in ev) and ev[0]["mailbox"] == "info"
+    assert all("geheimer Text" not in str(e) for e in ev) and ev[0]["mailbox"] == "info"
 
 
 @pytest.mark.parametrize("dest", ["Papierkorb", "Trash", "Deleted Items", "Gelöschte Elemente"])
@@ -231,3 +231,152 @@ def test_new_since_without_a_cursor_is_a_baseline_and_is_audited_without_content
     out = svc(config(), ev).new_since("INBOX")
     assert out["messages"] == [] and out["last_uid"] == 3
     assert [(e["action"], e["status"]) for e in ev] == [("new_since", "ok")]
+
+
+# --- history: what was done in a mailbox, without bodies or addresses ---------------------
+def test_history_detail_names_the_mail_by_subject_but_never_stores_body_or_addresses():
+    ev = []
+    s = svc(config([Permission.DRAFT, Permission.ORGANIZE]), ev)
+    s.save_draft(["kunde@kunde.de"], "Angebot MS2400", "geheimer Text")
+    s.move("INBOX", [3, 2], "Archiv")
+    s.mark("INBOX", [3], add=["\\Flagged"])
+    draft, move, mark = (e["detail"] for e in ev)
+    assert draft == {"folder": "Entwürfe", "subject": "Angebot MS2400", "recipients": 1}
+    assert move == {"folder": "INBOX", "uids": [3, 2], "dest": "Archiv", "subjects": ["Subject 3", "Subject 2"]}
+    assert mark["add"] == ["\\Flagged"] and mark["subjects"] == ["Subject 3"]
+    assert "geheimer Text" not in str(ev) and "kunde@kunde.de" not in str(ev)
+
+
+def test_history_subject_lookup_failing_never_blocks_the_action():
+    class Broken(FakeImap):
+        def fetch_metadata(self, folder, uids):
+            raise MailError("boom")
+
+    ev = []
+    s = MailboxService(config([Permission.ORGANIZE]), imap_factory=Broken, audit=ev.append)
+    s.move("INBOX", [3], "Archiv")
+    assert ev[0]["status"] == "ok" and ev[0]["detail"]["uids"] == [3] and "subjects" not in ev[0]["detail"]
+
+
+def test_history_asks_the_gateway_and_is_unavailable_without_one():
+    calls = []
+    s = MailboxService(config(), imap_factory=FakeImap, history=lambda **kw: calls.append(kw) or [{"action": "move"}])
+    assert s.history(limit=5, actions=["move"], include_reads=False) == [{"action": "move"}]
+    assert calls == [{"limit": 5, "actions": ["move"], "include_reads": False, "before_id": None}]
+    with pytest.raises(MailError, match="history"):
+        svc(config()).history()
+
+
+# --- update_draft: change a draft in place instead of saving a duplicate -----------------------
+class DraftImap(FakeImap):
+    """A mailbox whose Entwürfe folder holds draft 7 (flagged \\Draft) and whose INBOX holds a normal mail 3."""
+
+    flags = {("Entwürfe", 7): ["\\Draft", "\\Seen"]}
+    raw: bytes = b""
+
+    def fetch_metadata(self, folder, uids):
+        return [
+            Meta(u, self.flags.get((folder, u), ["\\Seen"]), 100, "Angebot", "me@example.com", "kunde@x.com", "d", f"<{u}@x>") for u in uids
+        ]
+
+    def fetch_raw(self, folder, uid):
+        return DraftImap.raw
+
+    def create_folder(self, name):
+        FakeImap.log.append(("create_folder", name))
+
+
+def make_draft(cc=None, attach=False, html=None):
+    msg, _ = build_message(
+        "me@example.com",
+        ["kunde@x.com"],
+        "Angebot",
+        "Alter Text",
+        cc=cc,
+        bcc=["intern@x.com"],
+        html=html,
+        in_reply_to="<orig@x>",
+        references="<a@x> <orig@x>",
+        keep_bcc=True,
+        allow_no_recipient=True,
+    )
+    if attach:
+        msg.add_attachment(b"%PDF", maintype="application", subtype="pdf", filename="offer.pdf")
+    DraftImap.raw = to_wire(msg)
+
+
+def dsvc(perms=(Permission.DRAFT,), events=None):
+    return MailboxService(config(perms), imap_factory=DraftImap, smtp_send=Smtp(), audit=(events.append if events is not None else None))
+
+
+def test_update_draft_saves_the_new_version_keeps_the_thread_and_moves_the_old_one_aside():
+    make_draft(cc=["c@x.com"])
+    out = dsvc().update_draft(7, body="Neuer Text", subject="Angebot v2")
+    appended = [e for e in FakeImap.log if e[0] == "append"][0]
+    new = parse_message(appended[2])
+    assert (new.subject, new.to, new.cc, new.in_reply_to, new.references) == (
+        "Angebot v2",
+        ["kunde@x.com"],
+        ["c@x.com"],
+        "<orig@x>",
+        "<a@x> <orig@x>",
+    )
+    assert "Neuer Text" in new.text and "Alter Text" not in new.text and appended[1] == "Entwürfe" and appended[3] == ["\\Draft", "\\Seen"]
+    assert b"intern@x.com" in appended[2]  # Bcc of a draft is kept
+    kinds = [e[0] for e in FakeImap.log]
+    assert kinds.index("append") < kinds.index("move")  # the old version goes only after the new one is safe
+    assert ("move", "Entwürfe", [7], "Replaced drafts") in FakeImap.log and ("create_folder", "Replaced drafts") in FakeImap.log
+    assert out == {"updated": True, "folder": "Entwürfe", "replaced_uid": 7, "old_version": "Replaced drafts"}
+
+
+def test_update_draft_only_changes_what_is_given():
+    make_draft()
+    dsvc().update_draft(7, to=["neu@x.com"])
+    new = parse_message([e for e in FakeImap.log if e[0] == "append"][0][2])
+    assert (new.to, new.subject) == (["neu@x.com"], "Angebot") and "Alter Text" in new.text
+
+
+def test_update_draft_refuses_anything_that_is_not_a_draft_and_changes_nothing():
+    make_draft()
+    with pytest.raises(PolicyError, match="not a draft"):
+        dsvc().update_draft(3, folder="INBOX", body="x")
+    assert not any(e[0] in ("append", "move") for e in FakeImap.log)
+
+
+def test_update_draft_refuses_a_draft_with_attachments_because_it_would_lose_them():
+    make_draft(attach=True)
+    with pytest.raises(MailError, match="attachment"):
+        dsvc().update_draft(7, body="x")
+    assert not any(e[0] in ("append", "move") for e in FakeImap.log)
+
+
+def test_update_draft_needs_the_draft_permission():
+    make_draft()
+    with pytest.raises(PolicyError):
+        dsvc(perms=()).update_draft(7, body="x")
+
+
+def test_update_draft_without_new_html_drops_the_old_html_so_text_and_html_never_disagree():
+    make_draft(html="<p>alt</p>")
+    dsvc().update_draft(7, body="Neuer Text")
+    assert parse_message([e for e in FakeImap.log if e[0] == "append"][0][2]).html == ""
+
+
+def test_update_draft_reports_when_the_old_version_could_not_be_moved_but_the_new_one_is_saved():
+    class MoveFails(DraftImap):
+        def move(self, folder, uids, dest):
+            raise MailError("nope")
+
+    make_draft()
+    ev = []
+    s = MailboxService(config([Permission.DRAFT]), imap_factory=MoveFails, smtp_send=Smtp(), audit=ev.append)
+    with pytest.raises(MailError, match="new version is saved"):
+        s.update_draft(7, body="x")
+    assert any(e[0] == "append" for e in FakeImap.log) and ev[0]["status"] == "error"
+
+
+def test_update_draft_is_logged_with_the_subject_only():
+    make_draft()
+    ev = []
+    dsvc(events=ev).update_draft(7, body="geheim neu", subject="Angebot v2")
+    assert ev[0]["action"] == "update_draft" and ev[0]["detail"]["subject"] == "Angebot v2" and "geheim" not in str(ev)
