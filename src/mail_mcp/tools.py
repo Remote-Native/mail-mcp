@@ -180,6 +180,25 @@ def build_server(
                 )
             )
 
+        @mcp.tool()
+        async def mail_update_draft(
+            mailbox: str,
+            uid: int,
+            to: list[str] | None = None,
+            subject: str | None = None,
+            body: str | None = None,
+            cc: list[str] | None = None,
+            bcc: list[str] | None = None,
+            html: str | None = None,
+            folder: str | None = None,
+        ) -> str:
+            """Change an existing draft instead of saving a duplicate. Read it first with mail_read (folder: the drafts folder),
+            then pass the uid and what changes; fields left out stay as they are, body is the complete new text (it includes
+            any quoted history you want to keep). The thread headers stay. The result is a new draft with a new uid (find it
+            with mail_search, newest first); the old version moves to the folder 'Replaced drafts'. Only drafts can be
+            changed, and not drafts with attachments."""
+            return out(await asyncio.to_thread(lambda: svc(mailbox).update_draft(uid, to, subject, body, cc, bcc, html, folder)))
+
     if Permission.ORGANIZE in perms:
 
         @mcp.tool()

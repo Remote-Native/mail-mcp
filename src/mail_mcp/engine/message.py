@@ -28,6 +28,7 @@ class ParsedMessage:
     from_: str = ""
     to: list[str] = field(default_factory=list)
     cc: list[str] = field(default_factory=list)
+    bcc: list[str] = field(default_factory=list)  # only drafts carry one
     date: str = ""
     message_id: str = ""
     in_reply_to: str = ""
@@ -97,6 +98,7 @@ def parse_message(raw: bytes, max_body_chars: int = 100_000) -> ParsedMessage:
         from_=str(msg.get("From", "") or ""),
         to=_addr_list(msg.get("To")),
         cc=_addr_list(msg.get("Cc")),
+        bcc=_addr_list(msg.get("Bcc")),
         date=str(msg.get("Date", "") or ""),
         message_id=str(msg.get("Message-ID", "") or ""),
         in_reply_to=str(msg.get("In-Reply-To", "") or ""),

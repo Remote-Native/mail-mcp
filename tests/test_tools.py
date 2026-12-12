@@ -33,7 +33,7 @@ async def test_read_only_surface_when_no_permissions():
 
 async def test_tools_appear_with_permissions():
     n = await names(make([Permission.DRAFT, Permission.ORGANIZE, Permission.SEND], ["*@x.com"]))
-    assert {"mail_save_draft", "mail_mark", "mail_move", "mail_send"} <= n
+    assert {"mail_save_draft", "mail_update_draft", "mail_mark", "mail_move", "mail_send"} <= n
     assert not any("delete" in x for x in n)
 
 
