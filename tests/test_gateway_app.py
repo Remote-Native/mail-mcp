@@ -547,7 +547,7 @@ def test_send_stays_off_until_an_admin_enables_it_and_everything_is_audited(env)
         token = connect(c, key)["access_token"]
         names = {t["name"] for t in rpc(c, token, "tools/list").json()["result"]["tools"]}
         assert {"mail_search", "mail_save_draft", "mail_send"} <= names
-        assert not names & {"mail_delete", "mail_expunge"}
+        assert "mail_delete" in names and "mail_expunge" not in names  # deleting only through the confirmed two-step tool
         is_err, text = call(c, token, "mail_send", args)
         assert is_err and "not allowed" in text and env.smtp.sent == []
         assert not call(c, token, "mail_save_draft", {**args, "to": ["irgendwer@egal.test"]})[0]

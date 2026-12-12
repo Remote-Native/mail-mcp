@@ -4,7 +4,7 @@
 
 One connector, set up once for the whole organisation in Claude. Every member then connects individually: they sign in on the gateway, add their own IMAP/SMTP mailboxes (several allowed) and see only those. Plain IMAP/SMTP, no Gmail or Microsoft 365.
 
-Permissions: read, search, draft and organize by default. No delete, ever. Sending is off until an admin enables it per mailbox, and then only to an allowlist of recipients.
+Permissions: read, search, draft and organize by default. Deleting is part of organize but needs a confirmation step (see below). Sending is off until an admin enables it per mailbox, and then only to an allowlist of recipients.
 
 ## Why OAuth
 
@@ -25,7 +25,7 @@ Claude  --OAuth + MCP over HTTPS-->  Traefik  -->  gateway (one process)
 ```
 
 - `engine/`: IMAP and SMTP sessions, modified UTF-7, message parsing and building, SSRF guard (`netguard`). No third-party mail library.
-- `service.py`: per mailbox policy (permissions, recipient allowlist, no delete, no move to trash) and audit callback.
+- `service.py`: per mailbox policy (permissions, recipient allowlist, delete only with a confirmation token, no move to trash outside delete) and audit callback.
 - `tools.py`: the MCP tools. A user's mailboxes are a live mapping resolved from the request's access token, so a mailbox added on the web page shows up without reconnecting.
 - `gateway/vault.py`: AES-256-GCM with a key file outside the database, associated data `user_id:mailbox`, so a copied row does not decrypt for another user.
 - `gateway/store.py`: users, hash-only storage of invites, keys, sessions, codes and tokens.
@@ -61,7 +61,7 @@ A mailbox belongs to the person who entered it, and only that person knows its p
 | User-supplied host reaches internal services | Resolve, reject private, loopback and link-local ranges, pin the IP for the connection, mail ports only (143, 993, 465, 587). |
 | One user reading another's mail | Mailboxes resolved from the token's user (own, directly granted, or via group) on every call; vault context binds a row to its owner; isolation test through the full OAuth flow. |
 | Database theft | Passwords encrypted, key in a separate 600 file, never returned or logged. Tokens, keys and invites are stored as hashes. |
-| Prompt injection from mail content | Content is flagged as untrusted; no delete; drafts only by default; sending needs an admin plus an allowlist; attachments are not downloaded. |
+| Prompt injection from mail content | Content is flagged as untrusted; deleting needs a second call with a token from the first, and the tool tells the agent to ask the user in between; drafts only by default; sending needs an admin plus an allowlist; attachments are not downloaded. |
 | Forwarded consent link | The redirect from /authorize sets a cookie (HttpOnly, SameSite=Lax) holding the request id; the consent page refuses a browser without it. |
 | Token theft | Access tokens 1 h, refresh tokens rotate, exact redirect allowlist (Claude callbacks and loopback), S256 only. |
 | Brute force | Per-IP failure limit on login. Access keys carry 256 bits. |
@@ -78,7 +78,8 @@ A mailbox belongs to the person who entered it, and only that person knows its p
 ## History and editing drafts
 
 - `mail_history` answers "what did we do in this mailbox": drafts saved or changed, mail moved or marked, mail sent, by whom, newest first. It is the gateway audit log, now keyed to the mailbox owner and name, so a shared mailbox has one history for everyone who can reach it. Each entry names folder, uids and the **subject** (cut at 80 characters), never bodies or addresses. Reads and searches are left out unless asked for. Only actions taken through this server are logged, not changes made in a mail program.
-- `mail_update_draft` changes a draft without a duplicate. IMAP cannot edit in place, so the new version is saved first and the old one is moved to the folder `Replaced drafts` (created on demand). This keeps the rule that the server never deletes: the user empties that folder in the mail program. Only messages flagged `\Draft` can be changed, and not drafts with attachments, which a rebuilt message would lose.
+- `mail_update_draft` changes a draft without a duplicate. IMAP cannot edit in place, so the new version is saved first and then the old one is deleted (UID EXPUNGE of that one message). If deleting fails, the error says the new version is saved. Only messages flagged `\Draft` can be changed, and not drafts with attachments, which a rebuilt message would lose.
+- `mail_delete` deletes only when the user asks, in two steps. The first call changes nothing: it lists the mails (subject, sender, date) and returns a token valid for five minutes. Only a second call with the same arguments and that token deletes. The token is an HMAC over mailbox, folder, uids, the Message-IDs behind them and the kind of delete, with a per-process key, so it cannot confirm other mails, a permanent delete instead of a move, or a uid that now holds a different mail. Mail goes to the trash folder; `permanent=true`, or mail that already is in the trash, is expunged by uid (needs UIDPLUS, so no other mail marked `\Deleted` goes with it). The server cannot force a human to look between the two calls; the tool description tells the agent to ask, and the history records every delete with folder, uids and subjects. `mail_mark` with `\Deleted` and `mail_move` into a trash folder stay refused, so the confirmed path is the only one.
 
 ## Noticing new mail (pull model)
 

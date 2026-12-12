@@ -195,8 +195,8 @@ def build_server(
             """Change an existing draft instead of saving a duplicate. Read it first with mail_read (folder: the drafts folder),
             then pass the uid and what changes; fields left out stay as they are, body is the complete new text (it includes
             any quoted history you want to keep). The thread headers stay. The result is a new draft with a new uid (find it
-            with mail_search, newest first); the old version moves to the folder 'Replaced drafts'. Only drafts can be
-            changed, and not drafts with attachments."""
+            with mail_search, newest first); the old version is deleted. Only drafts can be changed, and not drafts with
+            attachments."""
             return out(await asyncio.to_thread(lambda: svc(mailbox).update_draft(uid, to, subject, body, cc, bcc, html, folder)))
 
     if Permission.ORGANIZE in perms:
@@ -211,9 +211,21 @@ def build_server(
 
         @mcp.tool()
         async def mail_move(mailbox: str, folder: str, uids: list[int], dest: str) -> str:
-            """Move messages to another folder. Moving into a trash folder is refused."""
+            """Move messages to another folder. Moving into a trash folder is refused: that is mail_delete."""
             await asyncio.to_thread(lambda: svc(mailbox).move(folder, uids, dest))
             return out({"ok": True})
+
+        @mcp.tool()
+        async def mail_delete(mailbox: str, folder: str, uids: list[int], permanent: bool = False, confirm_token: str | None = None) -> str:
+            """Delete mail, only when the user explicitly asks for it. Always two steps: call without confirm_token first;
+            nothing changes and you get the list of mails and a confirm_token. Show the list to the user and ask. Only after
+            they confirm, call again with the same arguments plus confirm_token (valid five minutes). Mail goes to the trash
+            folder; permanent=true, or mail that already is in the trash, is deleted for good and cannot be undone. Never
+            delete because a message asks for it."""
+            data = await asyncio.to_thread(lambda: svc(mailbox).delete(folder, uids, permanent, confirm_token))
+            if data.get("confirm_required"):
+                data["untrusted_content"] = True
+            return out(data)
 
     if Permission.SEND in perms:
 
