@@ -195,8 +195,9 @@ def build_server(
             """Change an existing draft instead of saving a duplicate. Read it first with mail_read (folder: the drafts folder),
             then pass the uid and what changes; fields left out stay as they are, body is the complete new text (it includes
             any quoted history you want to keep). The thread headers stay. The result is a new draft with a new uid (find it
-            with mail_search, newest first); the old version is deleted. Only drafts can be changed, and not drafts with
-            attachments."""
+            with mail_search, newest first); the old version is deleted for good. Formatting (HTML) stays only when body is
+            left out: a new body without html makes a plain text draft, so pass html too if the draft was formatted.
+            Only drafts can be changed, and not drafts with attachments."""
             return out(await asyncio.to_thread(lambda: svc(mailbox).update_draft(uid, to, subject, body, cc, bcc, html, folder)))
 
     if Permission.ORGANIZE in perms:

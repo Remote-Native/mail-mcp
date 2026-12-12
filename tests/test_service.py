@@ -498,3 +498,26 @@ def test_without_a_trash_folder_only_a_permanent_delete_is_offered():
     with pytest.raises(MailError, match="permanent"):
         delsvc(imap=NoTrash).delete("INBOX", [3])
     assert "cannot be undone" in delsvc(imap=NoTrash).delete("INBOX", [3], permanent=True)["action"]
+
+
+@pytest.mark.parametrize("token", ["1765\u2026abc", "\u00b2\u00b2\u00b2.abc", "", "abc", "12.\u00e4", "9999999999.\u00e4bc"])
+def test_a_garbled_token_is_a_clean_denial(token):
+    ev = []
+    with pytest.raises(PolicyError, match="confirm"):
+        delsvc(events=ev).delete("INBOX", [3], confirm_token=token)
+    assert ev[-1]["status"] == "denied" and not any(e[0] in ("move", "delete") for e in FakeImap.log)
+
+
+def test_duplicate_uids_count_once():
+    s = delsvc()
+    prev = s.delete("INBOX", [3, 3, 2])
+    assert [m["uid"] for m in prev["messages"]] == [3, 2]
+    out = s.delete("INBOX", [3, 3, 2], confirm_token=prev["confirm_token"])
+    assert out["deleted"] == 2 and ("move", "INBOX", [3, 2], "Papierkorb") in FakeImap.log
+
+
+def test_update_draft_keeps_the_html_when_the_text_is_not_changed():
+    make_draft(html="<p>alt</p>")
+    dsvc().update_draft(7, subject="Angebot v2")
+    new = parse_message([e for e in FakeImap.log if e[0] == "append"][0][2])
+    assert new.html.strip().startswith("<p>alt</p>") and "Alter Text" in new.text

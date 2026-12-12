@@ -202,7 +202,8 @@ class MailboxService:
 
     def update_draft(self, uid, to=None, subject=None, body=None, cc=None, bcc=None, html=None, folder=None):
         """Change a draft: the new version is saved first, then the old one is deleted (IMAP cannot edit in place).
-        Fields left out keep their value; html left out means a plain text draft."""
+        Fields left out keep their value. The HTML version stays only while body is left out; a new body without html
+        makes a plain text draft, so text and HTML never disagree."""
         self._need(Permission.DRAFT, "update_draft")
         with self._session() as s:
             folder = folder or self._folder_of(s, "drafts", self.cfg.drafts_folder) or DEFAULT_DRAFTS_FOLDER
@@ -217,6 +218,8 @@ class MailboxService:
             lists = (old.to if to is None else to, old.cc if cc is None else cc, old.bcc if bcc is None else bcc)
             to, cc, bcc = ([check_address(a) for a in x] for x in lists)
             subject = old.subject if subject is None else subject
+            if html is None and body is None:
+                html = old.html or None  # text unchanged, so the old formatting still matches it
             msg, _ = build_message(
                 self.cfg.address,
                 to,
@@ -271,6 +274,7 @@ class MailboxService:
         With it: the same mails are moved to the trash, or deleted for good when permanent is true or they already are in
         the trash. The token covers exactly these mails (by uid and Message-ID), this folder and this kind of delete."""
         self._need(Permission.ORGANIZE, "delete")
+        uids = list(dict.fromkeys(uids))  # the same mail twice is still one mail
         with self._session() as s:
             metas = {m.uid: m for m in s.fetch_metadata(folder, uids)}
             if any(u not in metas for u in uids):
@@ -296,8 +300,9 @@ class MailboxService:
                     "mail_delete again with the same arguments and this confirm_token.",
                 }
             expires_s, _, _ = confirm_token.partition(".")
-            valid = expires_s.isdigit() and int(expires_s) >= self._now()
-            if not valid or not hmac.compare_digest(confirm_token, self._token(folder, uids, permanent, ids, int(expires_s))):
+            valid = confirm_token.isascii() and expires_s.isdecimal() and int(expires_s) >= self._now()
+            expected = self._token(folder, uids, permanent, ids, int(expires_s)) if valid else ""
+            if not valid or not hmac.compare_digest(confirm_token.encode(), expected.encode()):
                 self._deny("delete", "bad confirmation", "the confirmation does not match these mails or has expired: ask again")
             subjects = [metas[u].subject[:_SUBJECT_CHARS] for u in uids]
             if permanent:
