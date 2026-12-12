@@ -177,7 +177,7 @@ def test_audit_records_ok_and_denied_without_content():
     with pytest.raises(PolicyError):
         s.send(["a@x.com"], "s", "b")
     assert [(e["action"], e["status"]) for e in ev] == [("save_draft", "ok"), ("send", "denied")]
-    assert all("geheim" not in str(e) for e in ev) and ev[0]["mailbox"] == "info"
+    assert all("geheimer Text" not in str(e) for e in ev) and ev[0]["mailbox"] == "info"
 
 
 @pytest.mark.parametrize("dest", ["Papierkorb", "Trash", "Deleted Items", "Gelöschte Elemente"])
@@ -231,3 +231,37 @@ def test_new_since_without_a_cursor_is_a_baseline_and_is_audited_without_content
     out = svc(config(), ev).new_since("INBOX")
     assert out["messages"] == [] and out["last_uid"] == 3
     assert [(e["action"], e["status"]) for e in ev] == [("new_since", "ok")]
+
+
+# --- history: what was done in a mailbox, without bodies or addresses ---------------------
+def test_history_detail_names_the_mail_by_subject_but_never_stores_body_or_addresses():
+    ev = []
+    s = svc(config([Permission.DRAFT, Permission.ORGANIZE]), ev)
+    s.save_draft(["kunde@kunde.de"], "Angebot MS2400", "geheimer Text")
+    s.move("INBOX", [3, 2], "Archiv")
+    s.mark("INBOX", [3], add=["\\Flagged"])
+    draft, move, mark = (e["detail"] for e in ev)
+    assert draft == {"folder": "Entwürfe", "subject": "Angebot MS2400", "recipients": 1}
+    assert move == {"folder": "INBOX", "uids": [3, 2], "dest": "Archiv", "subjects": ["Subject 3", "Subject 2"]}
+    assert mark["add"] == ["\\Flagged"] and mark["subjects"] == ["Subject 3"]
+    assert "geheimer Text" not in str(ev) and "kunde@kunde.de" not in str(ev)
+
+
+def test_history_subject_lookup_failing_never_blocks_the_action():
+    class Broken(FakeImap):
+        def fetch_metadata(self, folder, uids):
+            raise MailError("boom")
+
+    ev = []
+    s = MailboxService(config([Permission.ORGANIZE]), imap_factory=Broken, audit=ev.append)
+    s.move("INBOX", [3], "Archiv")
+    assert ev[0]["status"] == "ok" and ev[0]["detail"]["uids"] == [3] and "subjects" not in ev[0]["detail"]
+
+
+def test_history_asks_the_gateway_and_is_unavailable_without_one():
+    calls = []
+    s = MailboxService(config(), imap_factory=FakeImap, history=lambda **kw: calls.append(kw) or [{"action": "move"}])
+    assert s.history(limit=5, actions=["move"], include_reads=False) == [{"action": "move"}]
+    assert calls == [{"limit": 5, "actions": ["move"], "include_reads": False, "before_id": None}]
+    with pytest.raises(MailError, match="history"):
+        svc(config()).history()
