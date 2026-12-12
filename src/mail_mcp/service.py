@@ -39,6 +39,7 @@ class MailboxConfig:
 
 
 DEFAULT_DRAFTS_FOLDER = "Drafts"
+REPLACED_DRAFTS_FOLDER = "Replaced drafts"  # where the old version of an edited draft goes: nothing is ever deleted
 _SUBJECT_CHARS = 80
 _SUBJECT_LOOKUP_MAX = 20
 
@@ -183,6 +184,48 @@ class MailboxService:
             s.append(folder, to_wire(msg), flags=["\\Draft", "\\Seen"])
         self._log("save_draft", "ok", detail={"folder": folder, "subject": subject[:_SUBJECT_CHARS], "recipients": len(to + cc + bcc)})
         return {"saved": True, "folder": folder}
+
+    def update_draft(self, uid, to=None, subject=None, body=None, cc=None, bcc=None, html=None, folder=None):
+        """Change a draft: the new version is saved first, then the old one is moved to 'Replaced drafts' (IMAP cannot edit in
+        place and this server never deletes). Fields left out keep their value; html left out means a plain text draft."""
+        self._need(Permission.DRAFT, "update_draft")
+        with self._session() as s:
+            folder = folder or self._folder_of(s, "drafts", self.cfg.drafts_folder) or DEFAULT_DRAFTS_FOLDER
+            meta = s.fetch_metadata(folder, [uid])
+            if not meta:
+                raise MailError(f"message {uid} not found in {folder!r}")
+            if "\\Draft" not in meta[0].flags:
+                self._deny("update_draft", "not a draft", f"message {uid} in {folder!r} is not a draft, so it is not changed")
+            old = parse_message(s.fetch_raw(folder, uid))
+            if old.attachments:  # building a new message would silently drop them
+                raise MailError("this draft has attachments, which this server cannot keep: change it in your mail program")
+            lists = (old.to if to is None else to, old.cc if cc is None else cc, old.bcc if bcc is None else bcc)
+            to, cc, bcc = ([check_address(a) for a in x] for x in lists)
+            subject = old.subject if subject is None else subject
+            msg, _ = build_message(
+                self.cfg.address,
+                to,
+                subject,
+                old.text if body is None else body,
+                cc=cc,
+                bcc=bcc,
+                html=html,
+                in_reply_to=old.in_reply_to or None,
+                references=old.references or None,
+                from_name=self.cfg.from_name,
+                keep_bcc=True,
+                allow_no_recipient=True,
+            )
+            s.append(folder, to_wire(msg), flags=["\\Draft", "\\Seen"])
+            detail = {"folder": folder, "replaced_uid": uid, "subject": subject[:_SUBJECT_CHARS], "recipients": len(to + cc + bcc)}
+            try:
+                s.create_folder(REPLACED_DRAFTS_FOLDER)
+                s.move(folder, [uid], REPLACED_DRAFTS_FOLDER)
+            except MailError as exc:
+                self._log("update_draft", "error", "old version not moved", detail)
+                raise MailError(f"the new version is saved, but the old one (uid {uid}) could not be moved aside: {exc}") from None
+        self._log("update_draft", "ok", detail=detail)
+        return {"updated": True, "folder": folder, "replaced_uid": uid, "old_version": REPLACED_DRAFTS_FOLDER}
 
     # --- organize ---------------------------------------------------
     def mark(self, folder: str, uids: list[int], add=None, remove=None) -> None:
