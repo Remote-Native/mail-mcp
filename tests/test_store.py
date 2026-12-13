@@ -281,3 +281,36 @@ def test_grant_input_is_checked(team):
         s.create_group("g")
     with pytest.raises(StoreError, match="group name"):
         s.create_group("Bad Name")
+
+
+# --- history of one mailbox ----------------------------------------------------------------
+def test_history_is_per_mailbox_across_users_with_actor_and_detail(team, clock):
+    store, ids = team.store, team.id
+    store.grant(ids["anna"], "info", D, [], user_id=ids["ben"])
+    owner = (ids["anna"], "info")
+    for who, action in ((ids["anna"], "save_draft"), (ids["ben"], "move"), (ids["ben"], "read")):
+        clock.t += 1
+        store.audit(who, {"mailbox": "info", "owner": owner, "action": action, "status": "ok", "detail": {"folder": "INBOX", "uids": [1]}})
+    store.audit(
+        ids["cara"], {"mailbox": "info", "owner": (ids["cara"], "info"), "action": "move", "status": "ok"}
+    )  # another owner's "info"
+    rows = store.mailbox_history(*owner, limit=10, include_reads=False)
+    assert [(r["action"], r["user"]) for r in rows] == [("move", "ben@micfil.com"), ("save_draft", "anna@micfil.com")]
+    assert rows[0]["detail"] == {"folder": "INBOX", "uids": [1]} and "owner_id" not in rows[0]
+    assert [r["action"] for r in store.mailbox_history(*owner, limit=10, include_reads=True)][0] == "read"
+    assert [r["action"] for r in store.mailbox_history(*owner, limit=10, actions=["save_draft"])] == ["save_draft"]
+    older = store.mailbox_history(*owner, limit=10, before_id=rows[0]["id"])
+    assert [r["action"] for r in older] == ["save_draft"]
+
+
+def test_audit_table_of_an_older_database_is_upgraded(tmp_path, clock):
+    db = sqlite3.connect(tmp_path / "old.db")
+    db.executescript(
+        "CREATE TABLE audit(id INTEGER PRIMARY KEY, ts REAL NOT NULL, user_id INTEGER NOT NULL, mailbox TEXT, action TEXT NOT NULL,"
+        " status TEXT NOT NULL, reason TEXT); INSERT INTO audit(ts, user_id, mailbox, action, status, reason) VALUES(1, 1, 'info', 'move', 'ok', '');"
+    )
+    db.close()
+    store = Store(tmp_path / "old.db", Vault(bytes(range(32))), clock=clock)
+    uid = store.create_user("a@micfil.com")
+    store.audit(uid, {"mailbox": "info", "owner": (uid, "info"), "action": "move", "status": "ok", "detail": {"x": 1}})
+    assert store.recent_audit(uid, 5)[0]["action"] == "move"

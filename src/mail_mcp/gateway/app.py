@@ -116,7 +116,12 @@ class _UserMailboxes(Mapping):
             return {}
         uid = int(token.subject)
         return {
-            name: MailboxService(cfg, audit=lambda ev, uid=uid: self._store.audit(uid, ev), **self._kw)
+            name: MailboxService(
+                cfg,
+                audit=lambda ev, uid=uid: self._store.audit(uid, ev),
+                history=lambda cfg=cfg, **q: self._store.mailbox_history(*cfg.owner, **q) if cfg.owner else [],
+                **self._kw,
+            )
             for name, cfg in self._store.accessible(uid).items()
         }
 
