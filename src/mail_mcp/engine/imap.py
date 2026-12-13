@@ -308,6 +308,16 @@ class ImapSession:
         else:
             raise MailError("server supports neither MOVE nor UIDPLUS; refusing to move to avoid deleting other mail")
 
+    def delete(self, folder: str, uids: list[int]) -> None:
+        """Delete these messages for good. Needs UID EXPUNGE (UIDPLUS): a plain EXPUNGE would also remove other mail
+        that a mail program has marked \\Deleted."""
+        self._select(folder, False)
+        s, conn = _uidset(uids), self._c()
+        if "UIDPLUS" not in conn.capabilities:
+            raise MailError("server does not support UIDPLUS; refusing to delete to avoid removing other mail")
+        self._ok(conn.uid("STORE", s, "+FLAGS.SILENT", "(\\Deleted)"), "store")
+        self._ok(conn.uid("EXPUNGE", s), "expunge")
+
     def append(self, folder: str, raw: bytes, flags: list[str] | None = None) -> None:
         for f in flags or []:
             if not _FLAG.match(f):

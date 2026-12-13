@@ -315,7 +315,7 @@ def dsvc(perms=(Permission.DRAFT,), events=None):
     return MailboxService(config(perms), imap_factory=DraftImap, smtp_send=Smtp(), audit=(events.append if events is not None else None))
 
 
-def test_update_draft_saves_the_new_version_keeps_the_thread_and_moves_the_old_one_aside():
+def test_update_draft_saves_the_new_version_keeps_the_thread_and_deletes_the_old_one():
     make_draft(cc=["c@x.com"])
     out = dsvc().update_draft(7, body="Neuer Text", subject="Angebot v2")
     appended = [e for e in FakeImap.log if e[0] == "append"][0]
@@ -330,9 +330,9 @@ def test_update_draft_saves_the_new_version_keeps_the_thread_and_moves_the_old_o
     assert "Neuer Text" in new.text and "Alter Text" not in new.text and appended[1] == "Entwürfe" and appended[3] == ["\\Draft", "\\Seen"]
     assert b"intern@x.com" in appended[2]  # Bcc of a draft is kept
     kinds = [e[0] for e in FakeImap.log]
-    assert kinds.index("append") < kinds.index("move")  # the old version goes only after the new one is safe
-    assert ("move", "Entwürfe", [7], "Replaced drafts") in FakeImap.log and ("create_folder", "Replaced drafts") in FakeImap.log
-    assert out == {"updated": True, "folder": "Entwürfe", "replaced_uid": 7, "old_version": "Replaced drafts"}
+    assert kinds.index("append") < kinds.index("delete")  # the old version goes only after the new one is safe
+    assert ("delete", "Entwürfe", [7]) in FakeImap.log and "move" not in kinds and "create_folder" not in kinds
+    assert out == {"updated": True, "folder": "Entwürfe", "replaced_uid": 7, "old_version": "deleted"}
 
 
 def test_update_draft_only_changes_what_is_given():
@@ -346,14 +346,14 @@ def test_update_draft_refuses_anything_that_is_not_a_draft_and_changes_nothing()
     make_draft()
     with pytest.raises(PolicyError, match="not a draft"):
         dsvc().update_draft(3, folder="INBOX", body="x")
-    assert not any(e[0] in ("append", "move") for e in FakeImap.log)
+    assert not any(e[0] in ("append", "move", "delete") for e in FakeImap.log)
 
 
 def test_update_draft_refuses_a_draft_with_attachments_because_it_would_lose_them():
     make_draft(attach=True)
     with pytest.raises(MailError, match="attachment"):
         dsvc().update_draft(7, body="x")
-    assert not any(e[0] in ("append", "move") for e in FakeImap.log)
+    assert not any(e[0] in ("append", "move", "delete") for e in FakeImap.log)
 
 
 def test_update_draft_needs_the_draft_permission():
@@ -368,15 +368,15 @@ def test_update_draft_without_new_html_drops_the_old_html_so_text_and_html_never
     assert parse_message([e for e in FakeImap.log if e[0] == "append"][0][2]).html == ""
 
 
-def test_update_draft_reports_when_the_old_version_could_not_be_moved_but_the_new_one_is_saved():
+def test_update_draft_reports_when_the_old_version_could_not_be_deleted_but_the_new_one_is_saved():
     class MoveFails(DraftImap):
-        def move(self, folder, uids, dest):
+        def delete(self, folder, uids):
             raise MailError("nope")
 
     make_draft()
     ev = []
     s = MailboxService(config([Permission.DRAFT]), imap_factory=MoveFails, smtp_send=Smtp(), audit=ev.append)
-    with pytest.raises(MailError, match="new version is saved"):
+    with pytest.raises(MailError, match="new version is saved, but the old one .uid 7. could not be deleted"):
         s.update_draft(7, body="x")
     assert any(e[0] == "append" for e in FakeImap.log) and ev[0]["status"] == "error"
 
@@ -386,3 +386,138 @@ def test_update_draft_is_logged_with_the_subject_only():
     ev = []
     dsvc(events=ev).update_draft(7, body="geheim neu", subject="Angebot v2")
     assert ev[0]["action"] == "update_draft" and ev[0]["detail"]["subject"] == "Angebot v2" and "geheim" not in str(ev)
+
+
+# --- delete: two steps, the second only with the token from the first ----------------------------
+
+
+class Clock:
+    t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+def delsvc(perms=(Permission.ORGANIZE,), events=None, imap=FakeImap, clock=None):
+    return MailboxService(
+        config(perms), imap_factory=imap, smtp_send=Smtp(), audit=(events.append if events is not None else None), clock=clock or Clock()
+    )
+
+
+def test_delete_without_a_token_only_shows_what_would_go_and_touches_nothing():
+    out = delsvc().delete("INBOX", [3, 2])
+    assert out["confirm_required"] is True and out["confirm_token"] and out["expires_in_seconds"] == 300
+    assert [m["uid"] for m in out["messages"]] == [3, 2] and out["messages"][0]["subject"] == "Subject 3"
+    assert "Papierkorb" in out["action"] and not any(e[0] in ("move", "delete") for e in FakeImap.log)
+
+
+def test_delete_with_the_token_moves_the_mails_to_the_trash_and_logs_which_ones():
+    ev = []
+    s = delsvc(events=ev)
+    token = s.delete("INBOX", [3, 2])["confirm_token"]
+    out = s.delete("INBOX", [3, 2], confirm_token=token)
+    assert ("move", "INBOX", [3, 2], "Papierkorb") in FakeImap.log and out == {"deleted": 2, "to": "Papierkorb", "permanent": False}
+    assert ev[-1]["action"] == "delete" and ev[-1]["status"] == "ok"
+    assert ev[-1]["detail"] == {
+        "folder": "INBOX",
+        "uids": [3, 2],
+        "permanent": False,
+        "dest": "Papierkorb",
+        "subjects": ["Subject 3", "Subject 2"],
+    }
+
+
+def test_permanent_delete_says_it_cannot_be_undone_and_expunges():
+    s = delsvc()
+    prev = s.delete("INBOX", [3], permanent=True)
+    assert "cannot be undone" in prev["action"]
+    out = s.delete("INBOX", [3], permanent=True, confirm_token=prev["confirm_token"])
+    assert ("delete", "INBOX", [3]) in FakeImap.log and out == {"deleted": 1, "permanent": True}
+
+
+def test_mail_already_in_the_trash_is_deleted_permanently():
+    s = delsvc()
+    prev = s.delete("Papierkorb", [3])
+    assert "cannot be undone" in prev["action"]
+    s.delete("Papierkorb", [3], confirm_token=prev["confirm_token"])
+    assert ("delete", "Papierkorb", [3]) in FakeImap.log
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"uids": [3, 1]},
+        {"folder": "Archiv"},
+        {"permanent": True},
+        {"token": "x"},
+        {"token": "9999999999.abc"},
+        {"later": 301},
+    ],
+)
+def test_a_token_only_confirms_exactly_what_was_shown_and_only_for_five_minutes(change):
+    clock = Clock()
+    s = delsvc(clock=clock)
+    token = s.delete("INBOX", [3, 2])["confirm_token"]
+    clock.t += change.get("later", 0)
+    args = {"folder": change.get("folder", "INBOX"), "uids": change.get("uids", [3, 2]), "permanent": change.get("permanent", False)}
+    with pytest.raises(PolicyError, match="confirm"):
+        s.delete(**args, confirm_token=change.get("token", token))
+    assert not any(e[0] in ("move", "delete") for e in FakeImap.log)
+
+
+def test_a_token_is_void_when_a_uid_now_holds_a_different_mail():
+    class Reused(FakeImap):
+        mid = "<3@x>"
+
+        def fetch_metadata(self, folder, uids):
+            return [Meta(u, [], 1, "S", "a@x", "b@x", "d", Reused.mid) for u in uids]
+
+    s = delsvc(imap=Reused)
+    token = s.delete("INBOX", [3])["confirm_token"]
+    Reused.mid = "<other@x>"
+    with pytest.raises(PolicyError, match="confirm"):
+        s.delete("INBOX", [3], confirm_token=token)
+
+
+def test_delete_needs_the_organize_permission_and_existing_mails():
+    with pytest.raises(PolicyError):
+        delsvc(perms=()).delete("INBOX", [3])
+
+    class Empty(FakeImap):
+        def fetch_metadata(self, folder, uids):
+            return []
+
+    with pytest.raises(MailError, match="not found"):
+        delsvc(imap=Empty).delete("INBOX", [3])
+
+
+def test_without_a_trash_folder_only_a_permanent_delete_is_offered():
+    class NoTrash(FakeImap):
+        folders = [Folder("INBOX", (), None)]
+
+    with pytest.raises(MailError, match="permanent"):
+        delsvc(imap=NoTrash).delete("INBOX", [3])
+    assert "cannot be undone" in delsvc(imap=NoTrash).delete("INBOX", [3], permanent=True)["action"]
+
+
+@pytest.mark.parametrize("token", ["1765\u2026abc", "\u00b2\u00b2\u00b2.abc", "", "abc", "12.\u00e4", "9999999999.\u00e4bc"])
+def test_a_garbled_token_is_a_clean_denial(token):
+    ev = []
+    with pytest.raises(PolicyError, match="confirm"):
+        delsvc(events=ev).delete("INBOX", [3], confirm_token=token)
+    assert ev[-1]["status"] == "denied" and not any(e[0] in ("move", "delete") for e in FakeImap.log)
+
+
+def test_duplicate_uids_count_once():
+    s = delsvc()
+    prev = s.delete("INBOX", [3, 3, 2])
+    assert [m["uid"] for m in prev["messages"]] == [3, 2]
+    out = s.delete("INBOX", [3, 3, 2], confirm_token=prev["confirm_token"])
+    assert out["deleted"] == 2 and ("move", "INBOX", [3, 2], "Papierkorb") in FakeImap.log
+
+
+def test_update_draft_keeps_the_html_when_the_text_is_not_changed():
+    make_draft(html="<p>alt</p>")
+    dsvc().update_draft(7, subject="Angebot v2")
+    new = parse_message([e for e in FakeImap.log if e[0] == "append"][0][2])
+    assert new.html.strip().startswith("<p>alt</p>") and "Alter Text" in new.text

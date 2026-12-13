@@ -92,7 +92,7 @@ Bei Verlust erzeugen Sie auf der Startseite einen neuen.</p>
 
 
 def _perm(p: dict) -> str:
-    names = {"draft": "Entwürfe", "organize": "Ordnen"}
+    names = {"draft": "Entwürfe", "organize": "Ordnen und Löschen (Löschen nur nach Rückfrage)"}
     allowed = [names[x] for x in p["permissions"] if x in names]
     send = (
         f"Senden freigegeben für: {', '.join(p['allowed_recipients']) or 'keine Empfänger'}"

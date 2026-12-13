@@ -201,3 +201,14 @@ def test_new_since_against_a_real_server_sees_each_mail_exactly_once(greenmail):
         assert s.new_since("INBOX", cursor, base.uidvalidity + 1).reset is True
         page = s.new_since("INBOX", base.last_uid, base.uidvalidity, limit=2)
         assert len(page.uids) == 2 and page.more and page.last_uid == page.uids[-1]
+
+
+def test_delete_expunges_only_the_given_mail(greenmail):
+    with imap(greenmail) as s:
+        s.create_folder("Weg")
+        for subj in ("Behalten 1", "Loeschen 2"):
+            msg, _ = build_message("alice@test.local", ["bob@test.local"], subj, "x", keep_bcc=True, allow_no_recipient=True)
+            s.append("Weg", to_wire(msg))
+        gone = s.search("Weg", SearchCriteria(subject="Loeschen"))
+        s.delete("Weg", gone)
+        assert s.search("Weg", SearchCriteria(subject="Loeschen")) == [] and len(s.search("Weg", SearchCriteria(subject="Behalten"))) == 1

@@ -1,10 +1,15 @@
 """Per-mailbox policy layer: what an agent may do with one mailbox.
 
-Reading is always allowed. Everything else is a permission an admin grants. There is no delete,
-and moving mail into a trash folder counts as deleting.
+Reading is always allowed. Everything else is a permission an admin grants. Deleting goes only through delete(),
+in two steps: the first shows the mails and returns a token, only a second call with that token deletes. Moving mail
+into a trash folder counts as deleting.
 """
 
+import hashlib
+import hmac
+import json
 import re
+import secrets
 import time
 from dataclasses import dataclass
 from enum import StrEnum
@@ -40,7 +45,8 @@ class MailboxConfig:
 
 DEFAULT_DRAFTS_FOLDER = "Drafts"
 DEFAULT_SENT_FOLDER = "Sent"
-REPLACED_DRAFTS_FOLDER = "Replaced drafts"  # where the old version of an edited draft goes: nothing is ever deleted
+CONFIRM_SECONDS = 300
+_CONFIRM_KEY = secrets.token_bytes(32)  # per process: a restart only voids pending confirmations
 _SUBJECT_CHARS = 80
 _SUBJECT_LOOKUP_MAX = 20
 
@@ -75,8 +81,11 @@ def match_recipient(addr: str, patterns) -> bool:
 
 
 class MailboxService:
-    def __init__(self, cfg: MailboxConfig, imap_factory=ImapSession, smtp_send=send_message, audit=None, history=None, **net):
+    def __init__(
+        self, cfg: MailboxConfig, imap_factory=ImapSession, smtp_send=send_message, audit=None, history=None, clock=time.time, **net
+    ):
         self.cfg, self._imap, self._smtp, self._audit, self._history, self._net = cfg, imap_factory, smtp_send, audit, history, net
+        self._now = clock
 
     # --- helpers ----------------------------------------------------
     def _log(self, action: str, status: str, reason: str = "", detail: dict | None = None) -> None:
@@ -116,6 +125,11 @@ class MailboxService:
             if not match_recipient(a, self.cfg.allowed_recipients):
                 self._deny(action, "recipient not in allowlist", f"recipient {a} is not in the allowlist for this mailbox")
         return clean
+
+    @staticmethod
+    def _is_trash(name: str, trash: set[str]) -> bool:
+        low = name.strip().lower()
+        return name in trash or low in _TRASH_NAMES or re.split(r"[./]", low)[-1] in _TRASH_NAMES
 
     def _folder_of(self, s, special: str, configured: str | None) -> str | None:
         if configured:
@@ -187,8 +201,9 @@ class MailboxService:
         return {"saved": True, "folder": folder}
 
     def update_draft(self, uid, to=None, subject=None, body=None, cc=None, bcc=None, html=None, folder=None):
-        """Change a draft: the new version is saved first, then the old one is moved to 'Replaced drafts' (IMAP cannot edit in
-        place and this server never deletes). Fields left out keep their value; html left out means a plain text draft."""
+        """Change a draft: the new version is saved first, then the old one is deleted (IMAP cannot edit in place).
+        Fields left out keep their value. The HTML version stays only while body is left out; a new body without html
+        makes a plain text draft, so text and HTML never disagree."""
         self._need(Permission.DRAFT, "update_draft")
         with self._session() as s:
             folder = folder or self._folder_of(s, "drafts", self.cfg.drafts_folder) or DEFAULT_DRAFTS_FOLDER
@@ -203,6 +218,8 @@ class MailboxService:
             lists = (old.to if to is None else to, old.cc if cc is None else cc, old.bcc if bcc is None else bcc)
             to, cc, bcc = ([check_address(a) for a in x] for x in lists)
             subject = old.subject if subject is None else subject
+            if html is None and body is None:
+                html = old.html or None  # text unchanged, so the old formatting still matches it
             msg, _ = build_message(
                 self.cfg.address,
                 to,
@@ -220,19 +237,18 @@ class MailboxService:
             s.append(folder, to_wire(msg), flags=["\\Draft", "\\Seen"])
             detail = {"folder": folder, "replaced_uid": uid, "subject": subject[:_SUBJECT_CHARS], "recipients": len(to + cc + bcc)}
             try:
-                s.create_folder(REPLACED_DRAFTS_FOLDER)
-                s.move(folder, [uid], REPLACED_DRAFTS_FOLDER)
+                s.delete(folder, [uid])
             except MailError as exc:
-                self._log("update_draft", "error", "old version not moved", detail)
-                raise MailError(f"the new version is saved, but the old one (uid {uid}) could not be moved aside: {exc}") from None
+                self._log("update_draft", "error", "old version not deleted", detail)
+                raise MailError(f"the new version is saved, but the old one (uid {uid}) could not be deleted: {exc}") from None
         self._log("update_draft", "ok", detail=detail)
-        return {"updated": True, "folder": folder, "replaced_uid": uid, "old_version": REPLACED_DRAFTS_FOLDER}
+        return {"updated": True, "folder": folder, "replaced_uid": uid, "old_version": "deleted"}
 
     # --- organize ---------------------------------------------------
     def mark(self, folder: str, uids: list[int], add=None, remove=None) -> None:
         self._need(Permission.ORGANIZE, "mark")
         if any(f.lower() == "\\deleted" for f in (add or [])):
-            self._deny("mark", "deleted flag", "setting \\Deleted is not allowed: this server never deletes mail")
+            self._deny("mark", "deleted flag", "setting \\Deleted is not allowed here: use mail_delete, which asks for confirmation")
         with self._session() as s:
             s.set_flags(folder, uids, add=add, remove=remove)
             subjects = self._subjects(s, folder, uids)
@@ -241,12 +257,61 @@ class MailboxService:
     def move(self, folder: str, uids: list[int], dest: str) -> None:
         self._need(Permission.ORGANIZE, "move")
         with self._session() as s:
-            trash = {f.name for f in s.list_folders() if f.special in ("trash",)}
-            if dest in trash or dest.strip().lower() in _TRASH_NAMES or re.split(r"[./]", dest.strip().lower())[-1] in _TRASH_NAMES:
-                self._deny("move", "trash", "moving mail to a trash folder would delete it, which is not allowed")
+            trash = {f.name for f in s.list_folders() if f.special == "trash"}
+            if self._is_trash(dest, trash):
+                self._deny("move", "trash", "moving mail to a trash folder deletes it: use mail_delete, which asks for confirmation")
             subjects = self._subjects(s, folder, uids)  # before the move: afterwards the uids are gone from this folder
             s.move(folder, uids, dest)
         self._log("move", "ok", detail={"folder": folder, "uids": uids, "dest": dest, **_subj(subjects)})
+
+    # --- delete -----------------------------------------------------
+    def _token(self, folder: str, uids: list[int], permanent: bool, message_ids: list[str], expires: int) -> str:
+        what = json.dumps([self.cfg.name, self.cfg.owner, folder, uids, permanent, message_ids, expires], ensure_ascii=False)
+        return f"{expires}.{hmac.new(_CONFIRM_KEY, what.encode(), hashlib.sha256).hexdigest()}"
+
+    def delete(self, folder: str, uids: list[int], permanent: bool = False, confirm_token: str | None = None) -> dict:
+        """Two steps. Without confirm_token: nothing changes, the mails are listed with a token valid for five minutes.
+        With it: the same mails are moved to the trash, or deleted for good when permanent is true or they already are in
+        the trash. The token covers exactly these mails (by uid and Message-ID), this folder and this kind of delete."""
+        self._need(Permission.ORGANIZE, "delete")
+        uids = list(dict.fromkeys(uids))  # the same mail twice is still one mail
+        with self._session() as s:
+            metas = {m.uid: m for m in s.fetch_metadata(folder, uids)}
+            if any(u not in metas for u in uids):
+                raise MailError(f"not found in {folder!r}: {[u for u in uids if u not in metas]}")
+            trash_names = {f.name for f in s.list_folders() if f.special == "trash"}
+            trash = next(iter(sorted(trash_names)), None) or next((f.name for f in s.list_folders() if self._is_trash(f.name, set())), None)
+            if self._is_trash(folder, trash_names):
+                permanent = True  # out of the trash there is nowhere left to go
+            if not permanent and trash is None:
+                raise MailError("this mailbox has no trash folder; pass permanent=true to delete for good (cannot be undone)")
+            ids = [metas[u].message_id for u in uids]
+            if confirm_token is None:
+                expires = int(self._now()) + CONFIRM_SECONDS
+                action = "delete permanently, this cannot be undone" if permanent else f"move to the trash folder {trash!r}"
+                return {
+                    "confirm_required": True,
+                    "action": action,
+                    "folder": folder,
+                    "messages": [{"uid": u, "subject": metas[u].subject, "from": metas[u].from_, "date": metas[u].date} for u in uids],
+                    "confirm_token": self._token(folder, uids, permanent, ids, expires),
+                    "expires_in_seconds": CONFIRM_SECONDS,
+                    "notice": "Nothing is deleted yet. Show these mails to the user and ask. Only after they confirm, call "
+                    "mail_delete again with the same arguments and this confirm_token.",
+                }
+            expires_s, _, _ = confirm_token.partition(".")
+            valid = confirm_token.isascii() and expires_s.isdecimal() and int(expires_s) >= self._now()
+            expected = self._token(folder, uids, permanent, ids, int(expires_s)) if valid else ""
+            if not valid or not hmac.compare_digest(confirm_token.encode(), expected.encode()):
+                self._deny("delete", "bad confirmation", "the confirmation does not match these mails or has expired: ask again")
+            subjects = [metas[u].subject[:_SUBJECT_CHARS] for u in uids]
+            if permanent:
+                s.delete(folder, uids)
+            else:
+                s.move(folder, uids, trash)
+        dest = {} if permanent else {"dest": trash}
+        self._log("delete", "ok", detail={"folder": folder, "uids": uids, "permanent": permanent, **dest, "subjects": subjects})
+        return {"deleted": len(uids), **({"to": trash} if not permanent else {}), "permanent": permanent}
 
     # --- send -------------------------------------------------------
     def send(self, to, subject, body, cc=None, bcc=None, html=None, in_reply_to=None, references=None):

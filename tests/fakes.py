@@ -48,6 +48,9 @@ class FakeImap:
     def move(self, folder, uids, dest):
         FakeImap.log.append(("move", folder, uids, dest))
 
+    def delete(self, folder, uids):
+        FakeImap.log.append(("delete", folder, uids))
+
     def append(self, folder, raw, flags=None):
         FakeImap.log.append(("append", folder, raw, flags))
 

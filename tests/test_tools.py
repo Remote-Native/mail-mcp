@@ -33,8 +33,8 @@ async def test_read_only_surface_when_no_permissions():
 
 async def test_tools_appear_with_permissions():
     n = await names(make([Permission.DRAFT, Permission.ORGANIZE, Permission.SEND], ["*@x.com"]))
-    assert {"mail_save_draft", "mail_update_draft", "mail_mark", "mail_move", "mail_send"} <= n
-    assert not any("delete" in x for x in n)
+    assert {"mail_save_draft", "mail_update_draft", "mail_mark", "mail_move", "mail_send", "mail_delete"} <= n
+    assert "mail_delete" not in await names(make([Permission.DRAFT, Permission.SEND], ["*@x.com"]))
 
 
 async def test_accounts_lists_permissions_but_no_secrets():
@@ -125,3 +125,12 @@ async def test_history_tool_caps_the_limit():
     svc = MailboxService(config(), imap_factory=FakeImap, smtp_send=Smtp(), history=lambda **kw: seen.update(kw) or [])
     await call(build_server({"info": svc}), "mail_history", {"mailbox": "info", "limit": 100000})
     assert seen["limit"] == 200
+
+
+async def test_delete_tool_asks_first_and_deletes_only_with_the_token():
+    FakeImap.log.clear()
+    mcp = make([Permission.ORGANIZE])
+    prev = await call(mcp, "mail_delete", {"mailbox": "info", "folder": "INBOX", "uids": [3]})
+    assert prev["confirm_required"] is True and prev["untrusted_content"] is True and not FakeImap.log
+    await call(mcp, "mail_delete", {"mailbox": "info", "folder": "INBOX", "uids": [3], "confirm_token": prev["confirm_token"]})
+    assert ("move", "INBOX", [3], "Papierkorb") in FakeImap.log
